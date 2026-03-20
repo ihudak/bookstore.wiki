@@ -79,24 +79,15 @@ Example documentation | docs.example.com
 
 
 <h3 data-heading="Run container">Run container</h3>
-<p>Build the image as specified in <a class="internal-link" href="#Build the image" data-href="#Build the image">Build the image</a>.<br>
-Then run it:</p>
-<pre><code>docker run -it --rm \
-  --cap-add=NET_ADMIN \
-  --add-host=host.docker.internal:host-gateway \
-  --cpus="4.0" \
-  --memory="8g" \
-  -v "$PWD:/workspace" \
-  -v "$HOME/.ssh:/root/.ssh:ro" \
-  -v "$HOME/.config/gh:/root/.config/gh" \
-  -v "$HOME/.copilot:/root/.copilot" \
-  -v "$HOME/.aws:/root/.aws" \
-  -v "$HOME/.azure:/root/.azure" \
-  -v "$HOME/.kube:/root/.kube" \
-  -w /workspace \
-  bookstore-copilot
+<p>Build the image as specified in <a class="internal-link" href="#Build the image" data-href="#Build the image">Build the image</a>.</p>
+<p>Use <code>restricted</code> mode for normal day-to-day work:</p>
+<pre><code class="language-bash">bash ./runme.sh restricted /path/to/repository
+</code></pre>
+<p>Use <code>discovery</code> mode when you want unrestricted egress plus automatic destination capture:</p>
+<pre><code class="language-bash">bash ./runme.sh discovery /path/to/repository
 </code></pre>
 <p>This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.</p>
+<p><code>runme.sh</code> mounts the repository you pass as the second argument into <code>/workspace</code>, reuses your host credentials, and selects the right container capabilities for each mode.</p>
 <p>If your proxy runs on the host, use <code>host.docker.internal</code> as <code>PROXY_HOST</code>.</p>
 <h3 data-heading="Verify everything">Verify everything</h3>
 <pre><code>java -version
@@ -108,71 +99,15 @@ gh auth status
 copilot
 </code></pre>
 <hr>
-<h2 data-heading="10. Capture Copilot traffic for allowlist discovery">10. Capture Copilot traffic for allowlist discovery</h2>
-<p>Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful unrestricted session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.</p>
-<p>You do not need to change the base <code>Dockerfile</code> for this. For one-off troubleshooting, install capture tools inside the running container. If you want to repeat this often, create a separate debug image that also installs <code>tcpdump</code> and <code>tshark</code>.</p>
-<p>For the capture run, add <code>NET_RAW</code> so <code>tcpdump</code> can sniff traffic:</p>
-<pre><code class="language-bash">docker run -it --rm \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  --add-host=host.docker.internal:host-gateway \
-  --cpus="4.0" \
-  --memory="8g" \
-  -v "$PWD:/workspace" \
-  -v "$HOME/.ssh:/root/.ssh:ro" \
-  -v "$HOME/.config/gh:/root/.config/gh" \
-  -v "$HOME/.copilot:/root/.copilot" \
-  -v "$HOME/.aws:/root/.aws" \
-  -v "$HOME/.azure:/root/.azure" \
-  -v "$HOME/.kube:/root/.kube" \
-  -w /workspace \
-  bookstore-copilot
+<h2 data-heading="11. Capture Copilot traffic for allowlist discovery">11. Capture Copilot traffic for allowlist discovery</h2>
+<p>Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful discovery session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.</p>
+<p>The reusable <code>Dockerfile</code> already installs <code>tcpdump</code> and <code>tshark</code>, and <code>runme.sh discovery</code> starts <code>capture-copilot-destinations.sh</code> in the background for you.</p>
+<p>Start discovery mode:</p>
+<pre><code class="language-bash">bash ./runme.sh discovery /path/to/repository
 </code></pre>
-<p>Inside the container, install the capture tools:</p>
-<pre><code class="language-bash">apt update &#x26;&#x26; apt install -y tcpdump tshark
-</code></pre>
-<p>Then save this script as <code>capture-copilot-destinations.sh</code> and run it inside the container:</p>
-<pre><code class="language-bash">#!/usr/bin/env bash
-set -euo pipefail
-
-pcap_file="${1:-/tmp/copilot-traffic.pcap}"
-dns_out="${2:-/tmp/copilot-dns.txt}"
-sni_out="${3:-/tmp/copilot-sni.txt}"
-
-cleanup() {
-  if [[ -n "${tcpdump_pid:-}" ]]; then
-    kill "$tcpdump_pid" >/dev/null 2>&#x26;1 || true
-    wait "$tcpdump_pid" 2>/dev/null || true
-  fi
-}
-
-trap cleanup EXIT
-
-tcpdump -i any -n -s 0 -w "$pcap_file" 'port 53 or port 443' &#x26;
-tcpdump_pid=$!
-
-echo "Capture started."
-echo "In another shell in the same container, run Copilot and reproduce one successful request."
-echo "When the request is done, press Enter here to stop capture."
-read -r _
-
-cleanup
-unset tcpdump_pid
-
-tshark -r "$pcap_file" -Y "dns.qry.name" -T fields -e dns.qry.name | sort -u > "$dns_out"
-tshark -r "$pcap_file" -Y "tls.handshake.extensions_server_name" -T fields -e tls.handshake.extensions_server_name | sort -u > "$sni_out"
-
-echo
-echo "DNS queries:"
-cat "$dns_out"
-echo
-echo "TLS SNI hostnames:"
-cat "$sni_out"
-echo
-echo "Saved to:"
-echo "  $pcap_file"
-echo "  $dns_out"
-echo "  $sni_out"
+<p>Discovery mode stores capture data in <code>/workspace/.copilot-discovery</code>, which means it is written back into the mounted repository on the host.</p>
+<p>After you reproduce one successful Copilot request, stop capture and extract the hostname lists inside the container:</p>
+<pre><code class="language-bash">capture-copilot-destinations.sh stop /workspace/.copilot-discovery
 </code></pre>
 <p>Interpret the results like this:</p>
 <ul>
@@ -180,9 +115,10 @@ echo "  $sni_out"
 <li>TLS SNI hostnames show the HTTPS hostnames the client presented during TLS handshakes.</li>
 <li>Add concrete Copilot or GitHub hostnames that appear in both the successful run and your restricted-run failures.</li>
 <li>Keep wildcard Copilot domains in <code>allowlist-proxy-domains.txt</code> as the documented ideal, even if your direct-connect allowlist happens to work for your current session.</li>
+<li>The raw capture, DNS list, and SNI list are saved under <code>.copilot-discovery</code> in the mounted repository.</li>
 </ul>
 <hr>
-<h2 data-heading="11. Authentication (Once)">11. Authentication (Once)</h2>
+<h2 data-heading="12. Authentication (Once)">12. Authentication (Once)</h2>
 <p>Inside the container:</p>
 <pre><code>gh auth login
 copilot
@@ -194,7 +130,7 @@ copilot
 <p>Use your <strong>GitHub or GitHub Enterprise account</strong>.</p>
 <p>Tokens persist via mounted directories.</p>
 <hr>
-<h2 data-heading="12. Trust the Workspace for Copilot CLI">12. Trust the Workspace for Copilot CLI</h2>
+<h2 data-heading="13. Trust the Workspace for Copilot CLI">13. Trust the Workspace for Copilot CLI</h2>
 <p>Launch Copilot in <code>/workspace</code>:</p>
 <pre><code>copilot
 </code></pre>
@@ -203,7 +139,7 @@ copilot
 </code></pre>
 <p>This allows Copilot to read and write files under <code>/workspace</code>.</p>
 <hr>
-<h2 data-heading="13. Optional: Copilot Guardrails">13. Optional: Copilot Guardrails</h2>
+<h2 data-heading="14. Optional: Copilot Guardrails">14. Optional: Copilot Guardrails</h2>
 <h3 data-heading="&#x60;.copilot-instructions.md&#x60;"><code>.copilot-instructions.md</code></h3>
 <pre><code>You are working in Example.com Engineering.
 
@@ -218,7 +154,7 @@ Rules:
 Refactor the Java code for clarity"
 </code></pre>
 <hr>
-<h2 data-heading="14. Security Summary">14. Security Summary</h2>
+<h2 data-heading="15. Security Summary">15. Security Summary</h2>
 <ul>
 <li>Container boundary limits blast radius</li>
 <li>Network access is explicitly allow‑listed</li>
@@ -228,7 +164,7 @@ Refactor the Java code for clarity"
 </ul>
 <p>This setup is suitable for <strong>enterprise security review</strong>.</p>
 <hr>
-<h2 data-heading="15. Lifecycle">15. Lifecycle</h2>
+<h2 data-heading="16. Lifecycle">16. Lifecycle</h2>
 <ul>
 <li>Rebuild image when tooling changes</li>
 <li>Rotate credentials on host</li>
@@ -313,8 +249,8 @@ The container image installs the following tools:
 ### Cloud / Infra
 
 - `kubectl`
-- **AWS CLI v2** (if the app is deployed on the EKS)
-- **Azure CLI** (if the app is deployed on the AKS)
+- **AWS CLI v2** (if the app is deployed on EKS)
+- **Azure CLI** (if the app is deployed on AKS)
 
 All tools are installed at **image build time**.
 
@@ -368,20 +304,23 @@ This applies to:
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Base utilities
+# Base utilities and capture tools
 RUN apt update && apt install -y \
   ca-certificates curl gnupg lsb-release \
   git vim grep mc \
   wget iputils-ping \
   iptables ipset dnsutils \
-  openssh-client
-
-# Java 21
-RUN apt install -y openjdk-21-jdk
+  openssh-client \
+  openjdk-21-jdk \
+  unzip \
+  tcpdump \
+  tshark && \
+  rm -rf /var/lib/apt/lists/*
 
 # Node.js + npm (LTS)
 RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
-  apt install -y nodejs
+  apt update && apt install -y nodejs && \
+  rm -rf /var/lib/apt/lists/*
 
 # kubectl
 RUN curl -fsSL https://dl.k8s.io/release/stable.txt | \
@@ -390,7 +329,7 @@ RUN curl -fsSL https://dl.k8s.io/release/stable.txt | \
 
 # AWS CLI v2
 RUN curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip && \
-  apt install -y unzip && unzip awscliv2.zip && ./aws/install && rm -rf aws awscliv2.zip
+  unzip awscliv2.zip && ./aws/install && rm -rf aws awscliv2.zip
 
 # Azure CLI
 RUN curl -sL https://aka.ms/InstallAzureCLIDeb | bash
@@ -402,17 +341,21 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] \
   https://cli.github.com/packages stable main" \
   > /etc/apt/sources.list.d/github-cli.list && \
-  apt update && apt install -y gh
+  apt update && apt install -y gh && \
+  rm -rf /var/lib/apt/lists/*
 
 # Copilot CLI + Angular CLI
 RUN npm install -g @github/copilot @angular/cli
 
 COPY refresh-ipset-allowlist.sh /usr/local/bin/
+COPY capture-copilot-destinations.sh /usr/local/bin/
 COPY allowlist-domains.txt /tmp/
 COPY allowlist-cidrs.txt /tmp/
 COPY allowlist-proxy-domains.txt /tmp/
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /usr/local/bin/refresh-ipset-allowlist.sh /entrypoint.sh
+RUN chmod +x /usr/local/bin/refresh-ipset-allowlist.sh \
+  /usr/local/bin/capture-copilot-destinations.sh \
+  /entrypoint.sh
 
 ENTRYPOINT ["/entrypoint.sh"]
 WORKDIR /workspace
@@ -683,64 +626,77 @@ Notes:
 #!/usr/bin/env bash
 set -euo pipefail
 
-/usr/local/bin/refresh-ipset-allowlist.sh \
-  /tmp/allowlist-domains.txt \
-  /tmp/allowlist-cidrs.txt \
-  allowed_ipv4 \
-  allowed_ipv6
+mode="${DEV_CONTAINER_MODE:-restricted}"
+domains_file="${ALLOWLIST_DOMAINS_FILE:-/tmp/allowlist-domains.txt}"
+cidrs_file="${ALLOWLIST_CIDRS_FILE:-/tmp/allowlist-cidrs.txt}"
+ipv4_set_name="${ALLOWLIST_IPV4_SET:-allowed_ipv4}"
+ipv6_set_name="${ALLOWLIST_IPV6_SET:-allowed_ipv6}"
+capture_dir="${DISCOVERY_CAPTURE_DIR:-/workspace/.copilot-discovery}"
+capture_enabled="${DISCOVERY_CAPTURE_ENABLED:-1}"
 
-iptables -F OUTPUT
-iptables -P OUTPUT DROP
-iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A OUTPUT -o lo -j ACCEPT
-iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
-iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
-iptables -A OUTPUT -m set --match-set allowed_ipv4 dst -j ACCEPT
+apply_restricted_firewall() {
+  /usr/local/bin/refresh-ipset-allowlist.sh \
+    "$domains_file" \
+    "$cidrs_file" \
+    "$ipv4_set_name" \
+    "$ipv6_set_name"
 
-ip6tables -F OUTPUT
-ip6tables -P OUTPUT DROP
-ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-ip6tables -A OUTPUT -o lo -j ACCEPT
-ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT
-ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT
-ip6tables -A OUTPUT -m set --match-set allowed_ipv6 dst -j ACCEPT
+  iptables -F OUTPUT
+  iptables -P OUTPUT DROP
+  iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A OUTPUT -o lo -j ACCEPT
+  iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
+  iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+  iptables -A OUTPUT -m set --match-set "$ipv4_set_name" dst -j ACCEPT
 
-(
-  while sleep 300; do
-    /usr/local/bin/refresh-ipset-allowlist.sh \
-      /tmp/allowlist-domains.txt \
-      /tmp/allowlist-cidrs.txt \
-      allowed_ipv4 \
-      allowed_ipv6
-  done
-) &
+  ip6tables -F OUTPUT
+  ip6tables -P OUTPUT DROP
+  ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  ip6tables -A OUTPUT -o lo -j ACCEPT
+  ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT
+  ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+  ip6tables -A OUTPUT -m set --match-set "$ipv6_set_name" dst -j ACCEPT
+
+  (
+    while sleep 300; do
+      /usr/local/bin/refresh-ipset-allowlist.sh \
+        "$domains_file" \
+        "$cidrs_file" \
+        "$ipv4_set_name" \
+        "$ipv6_set_name"
+    done
+  ) &
+}
+
+apply_discovery_firewall() {
+  iptables -F OUTPUT
+  iptables -P OUTPUT ACCEPT
+
+  ip6tables -F OUTPUT
+  ip6tables -P OUTPUT ACCEPT
+
+  if [[ "$capture_enabled" == "1" ]]; then
+    /usr/local/bin/capture-copilot-destinations.sh start "$capture_dir"
+    printf 'Discovery capture started in %s\n' "$capture_dir"
+    printf 'Use capture-copilot-destinations.sh stop %s before exiting to extract DNS and TLS hostname lists.\n' "$capture_dir"
+  fi
+}
+
+case "$mode" in
+  restricted)
+    apply_restricted_firewall
+    ;;
+  discovery)
+    apply_discovery_firewall
+    ;;
+  *)
+    printf 'Unsupported DEV_CONTAINER_MODE: %s\n' "$mode" >&2
+    exit 1
+    ;;
+esac
 
 exec bash
 ```
-
-### `entrypoint.sh` for unrestricted Internet access
-
-Use this variant when you want the container to reach the whole Internet and do not want egress filtering:
-
-```
-#!/usr/bin/env bash
-set -euo pipefail
-
-iptables -F OUTPUT
-iptables -P OUTPUT ACCEPT
-
-ip6tables -F OUTPUT
-ip6tables -P OUTPUT ACCEPT
-
-exec bash
-```
-
-With this unrestricted variant:
-
-- do not run `refresh-ipset-allowlist.sh`
-- do not rely on `allowlist-cidrs.txt` to open traffic
-- you no longer need a proxy or FQDN-aware firewall just to make Copilot reachable
-- you also lose the outbound network restrictions described in this guide
 
 If you use an HTTP proxy for Copilot, export it when you start the container:
 
@@ -759,28 +715,116 @@ If your proxy uses a custom root certificate, mount it and point Node.js to it:
 
 ---
 
-## 8. [Build the image](https://github.com/ihudak/bookstore/wiki/Use-dev-containers-for-development-with-Copilot/_edit#Build%20the%20image)
+## 8. Run helper
 
-Save these files in the same build context before you run `docker build`:
+Keep these reusable files together in one asset folder.
+
+Use `runme.sh` as the main entry point for building the image and starting the container in either mode.
+
+### `runme.sh`
+
+```
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  ./runme.sh build [image-name]
+  ./runme.sh restricted [workspace-dir]
+  ./runme.sh discovery [workspace-dir]
+
+Commands:
+  build       Build the dev-container image from this asset directory
+  restricted  Run the container with the firewall enabled
+  discovery   Run the container with unrestricted egress and background capture
+EOF
+}
+
+command="${1:-restricted}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+image_name="${IMAGE_NAME:-bookstore-copilot}"
+
+build_image() {
+  local build_image_name="${1:-$image_name}"
+  docker build -t "$build_image_name" "$script_dir"
+}
+
+run_container() {
+  local mode="$1"
+  local workspace_dir="${2:-$PWD}"
+  local capture_dir_name="${DISCOVERY_CAPTURE_DIR_NAME:-.copilot-discovery}"
+  local capture_enabled="0"
+  local capabilities=(--cap-add=NET_ADMIN)
+
+  if [[ "$mode" == "discovery" ]]; then
+    capabilities+=(--cap-add=NET_RAW)
+    capture_enabled="1"
+    mkdir -p "$workspace_dir/$capture_dir_name"
+  fi
+
+  docker run -it --rm \
+    "${capabilities[@]}" \
+    --add-host=host.docker.internal:host-gateway \
+    --cpus="4.0" \
+    --memory="8g" \
+    -e DEV_CONTAINER_MODE="$mode" \
+    -e DISCOVERY_CAPTURE_ENABLED="$capture_enabled" \
+    -e DISCOVERY_CAPTURE_DIR="/workspace/$capture_dir_name" \
+    -v "$workspace_dir:/workspace" \
+    -v "$HOME/.ssh:/root/.ssh:ro" \
+    -v "$HOME/.config/gh:/root/.config/gh" \
+    -v "$HOME/.copilot:/root/.copilot" \
+    -v "$HOME/.aws:/root/.aws" \
+    -v "$HOME/.azure:/root/.azure" \
+    -v "$HOME/.kube:/root/.kube" \
+    -w /workspace \
+    "$image_name"
+}
+
+case "$command" in
+  build)
+    build_image "${2:-$image_name}"
+    ;;
+  restricted|discovery)
+    run_container "$command" "${2:-$PWD}"
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac
+```
+
+---
+
+## 9. [Build the image](https://github.com/ihudak/bookstore/wiki/Use-dev-containers-for-development-with-Copilot/_edit#Build%20the%20image)
+
+The reusable folder contains:
 
 - `Dockerfile`
 - `entrypoint.sh`
 - `refresh-ipset-allowlist.sh`
+- `capture-copilot-destinations.sh`
 - `allowlist-domains.txt`
 - `allowlist-cidrs.txt`
 - `allowlist-proxy-domains.txt`
+- `runme.sh`
 
-Then build the image:
+To build the image, change into that folder and run:
 
 ```bash
-docker build -t bookstore-copilot .
+bash ./runme.sh build
 ```
 
-This command creates the `bookstore-copilot` image used later in the run step.
+This command creates the `bookstore-copilot` image used later in the run step. If you prefer, you can still run `docker build -t bookstore-copilot .` directly from the asset folder.
 
 ---
 
-## 9. Mounting Host Credentials & Configs
+## 10. Mounting Host Credentials & Configs
 
 All secrets and configs live **outside** the container.
 
@@ -797,25 +841,22 @@ All secrets and configs live **outside** the container.
 
 ### Run container
 Build the image as specified in [[#Build the image]].
-Then run it:
+
+Use `restricted` mode for normal day-to-day work:
+
+```bash
+bash ./runme.sh restricted /path/to/repository
 ```
-docker run -it --rm \
-  --cap-add=NET_ADMIN \
-  --add-host=host.docker.internal:host-gateway \
-  --cpus="4.0" \
-  --memory="8g" \
-  -v "$PWD:/workspace" \
-  -v "$HOME/.ssh:/root/.ssh:ro" \
-  -v "$HOME/.config/gh:/root/.config/gh" \
-  -v "$HOME/.copilot:/root/.copilot" \
-  -v "$HOME/.aws:/root/.aws" \
-  -v "$HOME/.azure:/root/.azure" \
-  -v "$HOME/.kube:/root/.kube" \
-  -w /workspace \
-  bookstore-copilot
+
+Use `discovery` mode when you want unrestricted egress plus automatic destination capture:
+
+```bash
+bash ./runme.sh discovery /path/to/repository
 ```
 
 This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.
+
+`runme.sh` mounts the repository you pass as the second argument into `/workspace`, reuses your host credentials, and selects the right container capabilities for each mode.
 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
@@ -832,82 +873,24 @@ copilot
 
 ---
 
-## 10. Capture Copilot traffic for allowlist discovery
+## 11. Capture Copilot traffic for allowlist discovery
 
-Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful unrestricted session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.
+Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful discovery session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.
 
-You do not need to change the base `Dockerfile` for this. For one-off troubleshooting, install capture tools inside the running container. If you want to repeat this often, create a separate debug image that also installs `tcpdump` and `tshark`.
+The reusable `Dockerfile` already installs `tcpdump` and `tshark`, and `runme.sh discovery` starts `capture-copilot-destinations.sh` in the background for you.
 
-For the capture run, add `NET_RAW` so `tcpdump` can sniff traffic:
+Start discovery mode:
 
 ```bash
-docker run -it --rm \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  --add-host=host.docker.internal:host-gateway \
-  --cpus="4.0" \
-  --memory="8g" \
-  -v "$PWD:/workspace" \
-  -v "$HOME/.ssh:/root/.ssh:ro" \
-  -v "$HOME/.config/gh:/root/.config/gh" \
-  -v "$HOME/.copilot:/root/.copilot" \
-  -v "$HOME/.aws:/root/.aws" \
-  -v "$HOME/.azure:/root/.azure" \
-  -v "$HOME/.kube:/root/.kube" \
-  -w /workspace \
-  bookstore-copilot
+bash ./runme.sh discovery /path/to/repository
 ```
 
-Inside the container, install the capture tools:
+Discovery mode stores capture data in `/workspace/.copilot-discovery`, which means it is written back into the mounted repository on the host.
+
+After you reproduce one successful Copilot request, stop capture and extract the hostname lists inside the container:
 
 ```bash
-apt update && apt install -y tcpdump tshark
-```
-
-Then save this script as `capture-copilot-destinations.sh` and run it inside the container:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-pcap_file="${1:-/tmp/copilot-traffic.pcap}"
-dns_out="${2:-/tmp/copilot-dns.txt}"
-sni_out="${3:-/tmp/copilot-sni.txt}"
-
-cleanup() {
-  if [[ -n "${tcpdump_pid:-}" ]]; then
-    kill "$tcpdump_pid" >/dev/null 2>&1 || true
-    wait "$tcpdump_pid" 2>/dev/null || true
-  fi
-}
-
-trap cleanup EXIT
-
-tcpdump -i any -n -s 0 -w "$pcap_file" 'port 53 or port 443' &
-tcpdump_pid=$!
-
-echo "Capture started."
-echo "In another shell in the same container, run Copilot and reproduce one successful request."
-echo "When the request is done, press Enter here to stop capture."
-read -r _
-
-cleanup
-unset tcpdump_pid
-
-tshark -r "$pcap_file" -Y "dns.qry.name" -T fields -e dns.qry.name | sort -u > "$dns_out"
-tshark -r "$pcap_file" -Y "tls.handshake.extensions_server_name" -T fields -e tls.handshake.extensions_server_name | sort -u > "$sni_out"
-
-echo
-echo "DNS queries:"
-cat "$dns_out"
-echo
-echo "TLS SNI hostnames:"
-cat "$sni_out"
-echo
-echo "Saved to:"
-echo "  $pcap_file"
-echo "  $dns_out"
-echo "  $sni_out"
+capture-copilot-destinations.sh stop /workspace/.copilot-discovery
 ```
 
 Interpret the results like this:
@@ -916,10 +899,11 @@ Interpret the results like this:
 - TLS SNI hostnames show the HTTPS hostnames the client presented during TLS handshakes.
 - Add concrete Copilot or GitHub hostnames that appear in both the successful run and your restricted-run failures.
 - Keep wildcard Copilot domains in `allowlist-proxy-domains.txt` as the documented ideal, even if your direct-connect allowlist happens to work for your current session.
+- The raw capture, DNS list, and SNI list are saved under `.copilot-discovery` in the mounted repository.
 
 ---
 
-## 11. Authentication (Once)
+## 12. Authentication (Once)
 
 Inside the container:
 
@@ -942,7 +926,7 @@ Tokens persist via mounted directories.
 
 ---
 
-## 12. Trust the Workspace for Copilot CLI
+## 13. Trust the Workspace for Copilot CLI
 Launch Copilot in `/workspace`:
 
 ```
@@ -959,7 +943,7 @@ This allows Copilot to read and write files under `/workspace`.
 
 ---
 
-## 13. Optional: Copilot Guardrails
+## 14. Optional: Copilot Guardrails
 
 ### `.copilot-instructions.md`
 ```
@@ -981,7 +965,7 @@ Refactor the Java code for clarity"
 
 ---
 
-## 14. Security Summary
+## 15. Security Summary
 
 - Container boundary limits blast radius
 - Network access is explicitly allow‑listed
@@ -993,7 +977,7 @@ This setup is suitable for **enterprise security review**.
 
 ---
 
-## 15. Lifecycle
+## 16. Lifecycle
 
 - Rebuild image when tooling changes
 - Rotate credentials on host
