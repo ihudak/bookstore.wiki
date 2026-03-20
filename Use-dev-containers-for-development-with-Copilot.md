@@ -775,14 +775,14 @@ All secrets and configs live **outside** the container.
 
 ### Host → Container mounts
 
-| Host path      | Purpose                             |
-| -------------- | ----------------------------------- |
-| `~/.ssh`       | Git SSH access                      |
-| `~/.config/gh` | GitHub CLI auth                     |
-| `~/.copilot`   | Copilot CLI config and MCP settings |
-| `~/.aws`       | AWS CLI credentials                 |
-| `~/.azure`     | Azure CLI tokens                    |
-| `~/.kube`      | `kubectl` config                    |
+| Host path      | Purpose                                     |
+| -------------- | ------------------------------------------- |
+| `~/.ssh`       | Git SSH access (pull/push to git/bitbucket) |
+| `~/.config/gh` | GitHub CLI auth                             |
+| `~/.copilot`   | Copilot CLI config and MCP settings         |
+| `~/.aws`       | AWS CLI credentials                         |
+| `~/.azure`     | Azure CLI tokens                            |
+| `~/.kube`      | `kubectl` config                            |
 
 ### Run container
 
