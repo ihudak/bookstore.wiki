@@ -58,8 +58,8 @@ Approving each step manually does not scale for long sessions, but pre-approving
 <h3 data-heading="Cloud / Infra">Cloud / Infra</h3>
 <ul>
 <li><code>kubectl</code></li>
-<li><strong>AWS CLI v2</strong> (if the app is deployed on the EKS)</li>
-<li><strong>Azure CLI</strong> (if the app is deployed on the AKS)</li>
+<li><strong>AWS CLI v2</strong> (if the app is deployed on EKS)</li>
+<li><strong>Azure CLI</strong> (if the app is deployed on AKS)</li>
 </ul>
 <p>All tools are installed at <strong>image build time</strong>.</p>
 <hr>
