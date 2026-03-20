@@ -627,7 +627,7 @@ esac
 
 ---
 
-## 9. [Build the image](https://github.com/ihudak/bookstore/wiki/Use-dev-containers-for-development-with-Copilot/_edit#Build%20the%20image)
+## 9. Build the image
 
 The reusable folder contains:
 
