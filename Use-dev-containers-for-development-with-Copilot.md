@@ -46,6 +46,14 @@ Clone it on your workstation and use the directory as the mount point inside the
 
 Trust this directory the first time you launch Copilot CLI.
 
+If Git reports `fatal: detected dubious ownership in repository at '/workspace'`, mark the mounted repository as safe inside the container:
+
+```bash
+git config --global --add safe.directory /workspace
+```
+
+Because the container is disposable, you may need to run that command again in a fresh container unless you also persist the container user's Git config.
+
 ---
 
 ## 3. Tooling Included in the Dev Container
@@ -890,9 +898,24 @@ node -v
 npm -v
 ng version
 kubectl version --client
+git status
 gh auth status
 copilot
 ```
+
+If `git status` fails with:
+
+```text
+fatal: detected dubious ownership in repository at '/workspace'
+```
+
+run:
+
+```bash
+git config --global --add safe.directory /workspace
+```
+
+That tells Git to trust the bind-mounted repository path inside the container.
 
 ---
 
