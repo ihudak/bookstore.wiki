@@ -701,6 +701,7 @@ run_container() {
   local capture_dir_name="${DISCOVERY_CAPTURE_DIR_NAME:-.copilot-discovery}"
   local capture_enabled="0"
   local capabilities=(--cap-add=NET_ADMIN)
+  local ssh_scope_dir="${SSH_SCOPE_DIR:-$HOME/.ssh/bookstore}"
 
   if [[ "$mode" == "discovery" ]]; then
     capabilities+=(--cap-add=NET_RAW)
@@ -717,7 +718,7 @@ run_container() {
     -e DISCOVERY_CAPTURE_ENABLED="$capture_enabled" \
     -e DISCOVERY_CAPTURE_DIR="/workspace/$capture_dir_name" \
     -v "$workspace_dir:/workspace" \
-    -v "$HOME/.ssh:/root/.ssh:ro" \
+    -v "$ssh_scope_dir:/root/.ssh:ro" \
     -v "$HOME/.config/gh:/root/.config/gh" \
     -v "$HOME/.copilot:/root/.copilot" \
     -v "$HOME/.aws:/root/.aws" \
@@ -775,32 +776,110 @@ All secrets and configs live **outside** the container.
 
 ### Host → Container mounts
 
-| Host path      | Purpose                                     |
-| -------------- | ------------------------------------------- |
-| `~/.ssh`       | Git SSH access (pull/push to git/bitbucket) |
-| `~/.config/gh` | GitHub CLI auth                             |
-| `~/.copilot`   | Copilot CLI config and MCP settings         |
-| `~/.aws`       | AWS CLI credentials                         |
-| `~/.azure`     | Azure CLI tokens                            |
-| `~/.kube`      | `kubectl` config                            |
+| Host path           | Purpose                                           |
+| ------------------- | ------------------------------------------------- |
+| `~/.ssh/bookstore`  | Project-scoped SSH config and only required keys  |
+| `~/.config/gh`      | GitHub CLI auth                                   |
+| `~/.copilot`        | Copilot CLI config and MCP settings               |
+| `~/.aws`            | AWS CLI credentials                               |
+| `~/.azure`          | Azure CLI tokens                                  |
+| `~/.kube`           | `kubectl` config                                  |
+
+### Safer SSH reuse with a scoped subdirectory
+
+Do not mount the whole `~/.ssh` directory into the container. Mount only a project-specific subdirectory that contains:
+
+- a local `config`
+- only the keys that this project needs
+- optionally `known_hosts`
+
+Example host layout:
+
+```text
+~/.ssh/
+  bookstore/
+    config
+    known_hosts
+    id_rsa_github_bookstore_backend_repo
+    id_rsa_github_bookstore_frontend_repo
+    id_rsa_bitbucket_bookstore_ci_repo
+```
+
+Example host file `~/.ssh/bookstore/config`:
+
+```sshconfig
+Host github-bookstore-backend
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_rsa_github_bookstore_backend_repo
+  IdentitiesOnly yes
+
+Host github-bookstore-frontend
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_rsa_github_bookstore_frontend_repo
+  IdentitiesOnly yes
+
+Host bitbucket-bookstore-ci
+  HostName bitbucket.org
+  User git
+  IdentityFile ~/.ssh/id_rsa_bitbucket_bookstore_ci_repo
+  IdentitiesOnly yes
+```
+
+Inside the container, the mounted host folder becomes `/root/.ssh`. That means:
+
+- host `~/.ssh/bookstore/config` becomes container `~/.ssh/config`
+- host `~/.ssh/bookstore/known_hosts` becomes container `~/.ssh/known_hosts`
+- host `~/.ssh/bookstore/id_rsa_github_bookstore_backend_repo` becomes container `~/.ssh/id_rsa_github_bookstore_backend_repo`
+
+So yes, SSH still reads the standard `~/.ssh/config` path inside the container. The trick is that the host subdirectory is mounted directly onto the container's `.ssh` directory.
+
+If the container needs access to more than one repository, update each repository remote to use the local SSH host alias instead of `github.com` or `bitbucket.org`.
+
+Examples:
+
+```bash
+git remote set-url origin git@github-bookstore-backend:your-org/bookstore-backend.git
+git remote set-url frontend git@github-bookstore-frontend:your-org/bookstore-frontend.git
+git remote set-url ci git@bitbucket-bookstore-ci:your-workspace/bookstore-ci.git
+```
+
+This keeps the hostnames in Git remotes aligned with the identities declared in the scoped SSH config, so each remote uses only its intended key.
+
+Advantages of this pattern:
+
+- least-privilege repository access inside the container
+- no need to copy key material into images or workspaces
+- one host-managed SSH scope can be reused by multiple containers for the same project
+- easier review, because the mounted directory shows exactly which repos the container can reach
+- easier key rotation or revocation for a single repository without touching unrelated access
+- lower risk of accidental pushes or data disclosure to the wrong repository
+
+Symlink note:
+
+- Symlinks work only when the symlink target is also inside the mounted subtree.
+- If you mount only `~/.ssh/bookstore` into `/root/.ssh`, then a symlink such as `~/.ssh/bookstore/id_rsa_github_bookstore_backend_repo -> ../id_rsa` will not resolve correctly inside the container, because it points outside the mounted subtree.
+- If you want indirection, keep both the symlink and its target inside `~/.ssh/bookstore`.
+- Even without symlinks, this pattern still keeps SSH key management centralized under `~/.ssh` on the host instead of spreading copies across containers.
 
 ### Run container
 
 Use `restricted` mode for normal day-to-day work:
 
 ```bash
-bash ./runme.sh restricted /path/to/repository
+SSH_SCOPE_DIR="$HOME/.ssh/bookstore" bash ./runme.sh restricted /path/to/repository
 ```
 
 Use `discovery` mode when you want unrestricted egress plus automatic destination capture:
 
 ```bash
-bash ./runme.sh discovery /path/to/repository
+SSH_SCOPE_DIR="$HOME/.ssh/bookstore" bash ./runme.sh discovery /path/to/repository
 ```
 
 This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.
 
-`runme.sh` mounts the repository you pass as the second argument into `/workspace`, reuses your host credentials, and selects the right container capabilities for each mode.
+`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode.
 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
