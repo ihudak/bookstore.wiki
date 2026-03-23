@@ -100,7 +100,7 @@ Outbound traffic from the container is restricted using `iptables`.
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GitHub UI & API            | `github.com`, `api.github.com`                                                                                                                                          |
 | GitHub Container Registry  | `ghcr.io`                                                                                                                                                               |
-| Copilot concrete endpoints | `copilot-proxy.githubusercontent.com`, `origin-tracker.githubusercontent.com`, `copilot-telemetry.githubusercontent.com`, `collector.github.com`, `default.exp-tas.com` |
+| Copilot concrete endpoints | `copilot-proxy.githubusercontent.com`, `origin-tracker.githubusercontent.com`, `copilot-telemetry.githubusercontent.com`, `collector.github.com`, `default.exp-tas.com`, `api.business.githubcopilot.com`, `telemetry.business.githubcopilot.com` |
 | Copilot wildcard endpoints | `*.githubcopilot.com`, `*.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`                                               |
 | Maven Central              | `repo.maven.apache.org`                                                                                                                                                 |
 | npm registry               | `registry.npmjs.org`                                                                                                                                                    |
@@ -222,6 +222,8 @@ api.github.com
 copilot-proxy.githubusercontent.com
 origin-tracker.githubusercontent.com
 copilot-telemetry.githubusercontent.com
+api.business.githubcopilot.com
+telemetry.business.githubcopilot.com
 collector.github.com
 default.exp-tas.com
 *.githubcopilot.com
@@ -255,6 +257,8 @@ uploads.github.com
 copilot-proxy.githubusercontent.com
 origin-tracker.githubusercontent.com
 copilot-telemetry.githubusercontent.com
+api.business.githubcopilot.com
+telemetry.business.githubcopilot.com
 collector.github.com
 default.exp-tas.com
 api.githubcopilot.com
