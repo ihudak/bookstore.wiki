@@ -96,15 +96,15 @@ Outbound traffic from the container is restricted using `iptables`.
 
 ### ✅ Allowed destinations
 
-| Purpose                    | Domain                                                                                                                                                                  |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub UI & API            | `github.com`, `api.github.com`                                                                                                                                          |
-| GitHub Container Registry  | `ghcr.io`                                                                                                                                                               |
+| Purpose                    | Domain                                                                                                                                                                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub UI & API            | `github.com`, `api.github.com`                                                                                                                                                                                                                    |
+| GitHub Container Registry  | `ghcr.io`                                                                                                                                                                                                                                         |
 | Copilot concrete endpoints | `copilot-proxy.githubusercontent.com`, `origin-tracker.githubusercontent.com`, `copilot-telemetry.githubusercontent.com`, `collector.github.com`, `default.exp-tas.com`, `api.business.githubcopilot.com`, `telemetry.business.githubcopilot.com` |
-| Copilot wildcard endpoints | `*.githubcopilot.com`, `*.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`                                               |
-| Maven Central              | `repo.maven.apache.org`                                                                                                                                                 |
-| npm registry               | `registry.npmjs.org`                                                                                                                                                    |
-| Example documentation      | `docs.example.com`                                                                                                                                                      |
+| Copilot wildcard endpoints | `*.githubcopilot.com`, `*.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`                                                                                                                         |
+| Maven Central              | `repo.maven.apache.org`                                                                                                                                                                                                                           |
+| npm registry               | `registry.npmjs.org`                                                                                                                                                                                                                              |
+| Example documentation      | `docs.example.com`                                                                                                                                                                                                                                |
 
 If you use MCP servers, also allowlist the systems those MCP servers call. For example, if you use an MCP server for an observability platform, add the concrete environment URLs that server connects to.
 
@@ -695,6 +695,11 @@ Commands:
   build       Build the dev-container image from this asset directory
   restricted  Run the container with the firewall enabled
   discovery   Run the container with unrestricted egress and background capture
+
+Environment variables:
+  IMAGE_NAME          Image to use or build (default: bookstore-copilot)
+  SSH_SCOPE_DIR       Host SSH subdirectory to mount as ~/.ssh (default: ~/.ssh/bookstore)
+  EXTRA_MOUNTS        Space-separated list of extra host directories to mount under /repos
 EOF
 }
 
@@ -721,6 +726,13 @@ run_container() {
     mkdir -p "$workspace_dir/$capture_dir_name"
   fi
 
+  local extra_mount_flags=()
+  if [[ -n "${EXTRA_MOUNTS:-}" ]]; then
+    for dir in $EXTRA_MOUNTS; do
+      extra_mount_flags+=(-v "$dir:/repos/$(basename "$dir")")
+    done
+  fi
+
   docker run -it --rm \
     "${capabilities[@]}" \
     --add-host=host.docker.internal:host-gateway \
@@ -730,6 +742,7 @@ run_container() {
     -e DISCOVERY_CAPTURE_ENABLED="$capture_enabled" \
     -e DISCOVERY_CAPTURE_DIR="/workspace/$capture_dir_name" \
     -v "$workspace_dir:/workspace" \
+    "${extra_mount_flags[@]}" \
     -v "$ssh_scope_dir:/root/.ssh:ro" \
     -v "$HOME/.config/gh:/root/.config/gh" \
     -v "$HOME/.copilot:/root/.copilot" \
@@ -889,9 +902,31 @@ Use `discovery` mode when you want unrestricted egress plus automatic destinatio
 SSH_SCOPE_DIR="$HOME/.ssh/bookstore" bash ./runme.sh discovery /path/to/repository
 ```
 
+To mount additional repositories alongside the primary workspace, set `EXTRA_MOUNTS` to a space-separated list of host paths. Each extra path is mounted read-write at `/repos/<basename>` inside the container:
+
+```bash
+# Multi-repo project: backend is the primary workspace, ui and ci are mounted alongside it
+SSH_SCOPE_DIR="$HOME/.ssh/bookstore" \
+  EXTRA_MOUNTS="/path/to/bookstore-ui /path/to/bookstore-ci" \
+  bash ./runme.sh restricted /path/to/bookstore-backend
+
+# Two repos: primary workspace plus a read-accessible reference repo
+SSH_SCOPE_DIR="$HOME/.ssh/project" \
+  EXTRA_MOUNTS="/path/to/reference-repo" \
+  bash ./runme.sh restricted /path/to/primary-repo
+```
+
+Inside the container the layout looks like this:
+
+```text
+/workspace            ← primary repo (CWD, where Copilot edits files)
+/repos/bookstore-ui   ← extra repo
+/repos/bookstore-ci   ← extra repo
+```
+
 This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.
 
-`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode.
+`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode. Extra repositories passed via `EXTRA_MOUNTS` appear at `/repos/<name>`.
 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
@@ -920,6 +955,13 @@ git config --global --add safe.directory /workspace
 ```
 
 That tells Git to trust the bind-mounted repository path inside the container.
+
+If you mounted extra repositories with `EXTRA_MOUNTS`, register each one as well:
+
+```bash
+git config --global --add safe.directory /repos/bookstore-ui
+git config --global --add safe.directory /repos/bookstore-ci
+```
 
 ---
 
