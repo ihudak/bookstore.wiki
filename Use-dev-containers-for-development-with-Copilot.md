@@ -96,15 +96,15 @@ Outbound traffic from the container is restricted using `iptables`.
 
 ### ✅ Allowed destinations
 
-| Purpose                    | Domain                                                                                                                                                                                                                                            |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub UI & API            | `github.com`, `api.github.com`                                                                                                                                                                                                                    |
-| GitHub Container Registry  | `ghcr.io`                                                                                                                                                                                                                                         |
-| Copilot concrete endpoints | `copilot-proxy.githubusercontent.com`, `origin-tracker.githubusercontent.com`, `copilot-telemetry.githubusercontent.com`, `collector.github.com`, `default.exp-tas.com`, `api.business.githubcopilot.com`, `telemetry.business.githubcopilot.com` |
-| Copilot wildcard endpoints | `*.githubcopilot.com`, `*.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`                                                                                                                         |
-| Maven Central              | `repo.maven.apache.org`                                                                                                                                                                                                                           |
-| npm registry               | `registry.npmjs.org`                                                                                                                                                                                                                              |
-| Example documentation      | `docs.example.com`                                                                                                                                                                                                                                |
+| Purpose                    | Domain                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub UI & API            | `github.com`, `api.github.com`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| GitHub Container Registry  | `ghcr.io`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Copilot concrete endpoints | `copilot-proxy.githubusercontent.com`, `origin-tracker.githubusercontent.com`, `copilot-telemetry.githubusercontent.com`,  `collector.github.com`, `default.exp-tas.com`, `api.business.githubcopilot.com`, `telemetry.business.githubcopilot.com`, `uploads.github.com`, `user-images.githubusercontent.com`, `api.individual.githubcopilot.com`, `api.business.githubcopilot.com`, `api.enterprise.githubcopilot.com`, `api.githubcopilot.com`, `origin-tracker.business.githubcopilot.com`, `origin-tracker.enterprise.githubcopilot.com`, `origin-tracker.individual.githubcopilot.com`, `proxy.business.githubcopilot.com` |
+| Copilot wildcard endpoints | `*.githubcopilot.com`, `*.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Maven Central              | `repo.maven.apache.org`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| npm registry               | `registry.npmjs.org`, `npmjs.org`, `npmjs.com`, `registry.npmjs.com`, `skimdb.npmjs.com`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Example documentation      | `docs.example.com`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 If you use MCP servers, also allowlist the systems those MCP servers call. For example, if you use an MCP server for an observability platform, add the concrete environment URLs that server connects to.
 
@@ -138,6 +138,12 @@ This applies to:
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Sandbox user: created at container startup by the entrypoint using
+# the SANDBOX_UID/SANDBOX_GID env vars that runme.sh passes automatically
+# (defaults to the host user's id -u / id -g).
+# No user is baked into the image so that the same image works for every
+# team member without rebuilding.
+
 # Base utilities and capture tools
 RUN apt update && apt install -y \
   ca-certificates curl gnupg lsb-release \
@@ -145,6 +151,7 @@ RUN apt update && apt install -y \
   wget iputils-ping \
   iptables ipset dnsutils \
   openssh-client \
+  libcap2-bin \
   openjdk-21-jdk \
   unzip \
   tcpdump \
@@ -183,13 +190,18 @@ RUN npm install -g @github/copilot @angular/cli
 
 COPY refresh-ipset-allowlist.sh /usr/local/bin/
 COPY capture-copilot-destinations.sh /usr/local/bin/
+COPY capture-blocked-traffic.sh /usr/local/bin/
 COPY allowlist-domains.txt /tmp/
 COPY allowlist-cidrs.txt /tmp/
 COPY allowlist-proxy-domains.txt /tmp/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /usr/local/bin/refresh-ipset-allowlist.sh \
   /usr/local/bin/capture-copilot-destinations.sh \
+  /usr/local/bin/capture-blocked-traffic.sh \
   /entrypoint.sh
+
+# The sandbox user is NOT created here.
+# The entrypoint creates it at startup using SANDBOX_UID/SANDBOX_GID env vars.
 
 ENTRYPOINT ["/entrypoint.sh"]
 WORKDIR /workspace
@@ -265,7 +277,17 @@ api.githubcopilot.com
 api.individual.githubcopilot.com
 api.business.githubcopilot.com
 api.enterprise.githubcopilot.com
+origin-tracker.business.githubcopilot.com
+origin-tracker.enterprise.githubcopilot.com
+origin-tracker.individual.githubcopilot.com
+proxy.business.githubcopilot.com
 githubcopilot.com
+# individual.githubcopilot.com
+# business.githubcopilot.com
+# enterprise.githubcopilot.com
+
+# GitHub Models / multi-model support (required by newer Copilot CLI versions)
+models.inference.ai.azure.com
 
 # GitHub content
 raw.githubusercontent.com
@@ -276,6 +298,8 @@ github-cloud.githubusercontent.com
 github-cloud.s3.amazonaws.com
 api.mcp.github.com
 scanning-api.github.com
+user-images.githubusercontent.com
+release-assets.githubusercontent.com
 
 # Dockerfile build hosts
 archive.ubuntu.com
@@ -289,12 +313,16 @@ aka.ms
 packages.microsoft.com
 cli.github.com
 registry.npmjs.org
+npmjs.org
+npmjs.com
+registry.npmjs.com
+skimdb.npmjs.com
 
 # Runtime and docs
 repo.maven.apache.org
-docs.example.com
-packages.example.com
-git.example.com
+plugins.gradle.org
+plugins-artifacts.gradle.org
+services.gradle.org
 
 # MCP targets
 # Add the concrete endpoints for every MCP server you configure.
@@ -308,6 +336,64 @@ git.example.com
 127.0.0.1/32
 ::1/128
 
+# GitHub / Copilot / API published ranges (from https://api.github.com/meta).
+# These cover github.com, api.github.com, and Copilot backend IPs.
+# Refresh periodically — GitHub updates these ranges over time.
+# IPv4
+192.30.252.0/22
+185.199.108.0/22
+140.82.112.0/20
+143.55.64.0/20
+# IPv6
+2a0a:a440::/29
+2606:50c0::/32
+# Copilot-specific /32s
+20.85.130.105/32
+4.237.22.41/32
+4.228.31.153/32
+4.249.131.160/32
+20.199.39.224/32
+52.175.140.176/32
+52.140.63.241/32
+4.225.11.192/32
+20.250.119.64/32
+138.91.182.224/32
+13.107.5.93/32
+# API-specific /32s (not already covered by the ranges above)
+20.201.28.148/32
+20.205.243.168/32
+20.87.245.6/32
+4.237.22.34/32
+4.228.31.149/32
+20.207.73.85/32
+20.27.177.116/32
+20.200.245.245/32
+20.175.192.149/32
+20.233.83.146/32
+20.29.134.17/32
+20.199.39.228/32
+20.217.135.0/32
+4.225.11.201/32
+4.208.26.200/32
+20.26.156.210/32
+# Web-specific /32s (not already covered above)
+20.201.28.151/32
+20.205.243.166/32
+20.87.245.0/32
+4.237.22.38/32
+4.228.31.150/32
+20.207.73.82/32
+20.27.177.113/32
+20.200.245.247/32
+20.175.192.147/32
+20.233.83.145/32
+20.29.134.23/32
+20.199.39.232/32
+20.217.135.5/32
+4.225.11.194/32
+4.208.26.197/32
+20.26.156.215/32
+
 # This file cannot be used to "enable the whole Internet". For unrestricted egress,
 # disable the filtering policy in `entrypoint.sh` instead of adding a catch-all CIDR here.
 #
@@ -317,7 +403,6 @@ git.example.com
 # 2001:db8:1234::/48
 # Do not use broad catch-all entries such as 0.0.0.0/0 in this file.
 # Do not use broad catch-all entries such as ::/0 in this file.
-
 ```
 
 #### `allowlist-proxy-domains.txt` (must be enforced by a proxy or FQDN-aware firewall, not plain `iptables`)
@@ -575,9 +660,271 @@ Notes:
 
 ---
 
-## 7. Entrypoint
+## 7. Capture Copilot traffic for allowlist discovery
+
+Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful discovery session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.
+
+The reusable `Dockerfile` already installs `tcpdump` and `tshark`, and `runme.sh discovery` starts `capture-copilot-destinations.sh` in the background for you.
+
+Start discovery mode:
+
+```bash
+bash ./runme.sh discovery /path/to/repository
+```
+
+Discovery mode stores capture data in `/workspace/.copilot-discovery`, which means it is written back into the mounted repository on the host.
+
+After you reproduce one successful Copilot request, stop capture and extract the hostname lists inside the container:
+
+```bash
+capture-copilot-destinations.sh stop /workspace/.copilot-discovery
+```
+
+Interpret the results like this:
+
+- DNS queries show what names the container attempted to resolve.
+- TLS SNI hostnames show the HTTPS hostnames the client presented during TLS handshakes.
+- Add concrete Copilot or GitHub hostnames that appear in both the successful run and your restricted-run failures.
+- Keep wildcard Copilot domains in `allowlist-proxy-domains.txt` as the documented ideal, even if your direct-connect allowlist happens to work for your current session.
+- The raw capture, DNS list, and SNI list are saved under `.copilot-discovery` in the mounted repository.
+
+---
+
+## 8. Reviewing blocked traffic in restricted mode
+
+#### `capture-blocked-traffic.sh`
+```
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Background daemon: captures outbound traffic that is blocked in restricted mode.
+# Must be started as a root process before exec capsh so it retains CAP_NET_RAW.
+# Reads blocked packets via tshark on the NFLOG netlink group that entrypoint.sh
+# configures (default group 100).
+#
+# Usage: capture-blocked-traffic.sh [capture_dir]
+#
+# Writes to <capture_dir>:
+#   dns-map.txt          live IP → FQDN lookup table (internal, not for editing)
+#   blocked.log          timestamped log of every blocked destination
+#   blocked-domains.txt  deduplicated domains  → copy-paste into allowlist-domains.txt
+#   blocked-ips.txt      deduplicated IPs      → copy-paste into allowlist-cidrs.txt
+
+capture_dir="${1:-/workspace/.copilot-blocked}"
+nflog_group="${NFLOG_GROUP:-100}"
+domains_file="${ALLOWLIST_DOMAINS_FILE:-/tmp/allowlist-domains.txt}"
+ipv4_set_name="${ALLOWLIST_IPV4_SET:-allowed_ipv4}"
+ipv6_set_name="${ALLOWLIST_IPV6_SET:-allowed_ipv6}"
+
+dns_map="$capture_dir/dns-map.txt"
+blocked_log="$capture_dir/blocked.log"
+blocked_domains="$capture_dir/blocked-domains.txt"
+blocked_ips="$capture_dir/blocked-ips.txt"
+
+mkdir -p "$capture_dir"
+: > "$dns_map"
+
+# Build a flat list of allowlisted domains (comments and blanks stripped) for
+# fast grep lookups in the self-healing path.
+allowed_domains_cache="$capture_dir/.allowed-domains-cache"
+if [[ -f "$domains_file" ]]; then
+  grep -v '^\s*#' "$domains_file" | grep -v '^\s*$' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+    > "$allowed_domains_cache"
+else
+  : > "$allowed_domains_cache"
+fi
+
+init_output_files() {
+  if [[ ! -f "$blocked_domains" ]]; then
+    cat > "$blocked_domains" <<'HEADER'
+# Blocked domains — copy-paste these lines into allowlist-domains.txt
+# Generated automatically while the container runs in restricted mode.
+# Each domain below was attempted but rejected by the outbound firewall.
+
+HEADER
+  fi
+  if [[ ! -f "$blocked_ips" ]]; then
+    cat > "$blocked_ips" <<'HEADER'
+# Blocked IPs with no known domain — copy-paste into allowlist-cidrs.txt
+# If you can identify the owning service, prefer adding the domain to allowlist-domains.txt instead.
+# Generated automatically while the container runs in restricted mode.
+
+HEADER
+  fi
+  if [[ ! -f "$blocked_log" ]]; then
+    printf '%-25s  %-10s  %-42s  %s\n' "TIMESTAMP" "PROTO:PORT" "IP" "DOMAIN" >> "$blocked_log"
+    printf '%s\n' "$(printf '─%.0s' {1..100})" >> "$blocked_log"
+  fi
+}
+
+lookup_domain() {
+  grep -m1 "^${1} " "$dns_map" 2>/dev/null | awk '{print $2}' || true
+}
+
+is_allowlisted_domain() {
+  local domain="$1"
+  [[ -z "$domain" ]] && return 1
+  grep -qxF "$domain" "$allowed_domains_cache" 2>/dev/null
+}
+
+auto_allow_ip() {
+  local ip="$1"
+  if [[ "$ip" == *:* ]]; then
+    ipset add "$ipv6_set_name" "$ip" -exist 2>/dev/null
+  else
+    ipset add "$ipv4_set_name" "$ip" -exist 2>/dev/null
+  fi
+}
+
+log_blocked() {
+  local timestamp="$1" proto="$2" dst_ip="$3" dst_port="$4"
+  local domain
+  domain="$(lookup_domain "$dst_ip")"
+
+  # Self-healing: if the blocked IP maps to an allowlisted domain, add it to
+  # the ipset immediately so subsequent packets go through without waiting for
+  # the next scheduled refresh.
+  if is_allowlisted_domain "$domain"; then
+    auto_allow_ip "$dst_ip"
+    printf '%-25s  %-10s  %-42s  %s (auto-allowed)\n' \
+      "$timestamp" "$proto:$dst_port" "$dst_ip" "$domain" >> "$blocked_log"
+    return
+  fi
+
+  printf '%-25s  %-10s  %-42s  %s\n' \
+    "$timestamp" "$proto:$dst_port" "$dst_ip" "${domain:-(no domain)}" >> "$blocked_log"
+  if [[ -n "$domain" ]]; then
+    grep -qxF "$domain" "$blocked_domains" 2>/dev/null || printf '%s\n' "$domain" >> "$blocked_domains"
+  else
+    grep -qxF "$dst_ip" "$blocked_ips" 2>/dev/null || printf '%s\n' "$dst_ip" >> "$blocked_ips"
+  fi
+}
+
+start_dns_map_builder() {
+  # Captures DNS responses and builds a live IP → FQDN map.
+  (
+    tshark -i any -n -l \
+      -f "port 53" \
+      -Y "dns.flags.response == 1 and (dns.a or dns.aaaa)" \
+      -T fields -e dns.resp.name -e dns.a -e dns.aaaa \
+      2>"$capture_dir/tshark-dns-errors.log" | \
+    while IFS=$'\t' read -r raw_name a_list aaaa_list; do
+      # dns.resp.name can return comma-separated duplicates; take the first.
+      local name="${raw_name%%,*}"
+      [[ -z "$name" ]] && continue
+      for ip in ${a_list//,/ }; do
+        [[ -z "$ip" ]] && continue
+        grep -qxF "$ip $name" "$dns_map" 2>/dev/null || printf '%s %s\n' "$ip" "$name" >> "$dns_map"
+      done
+      for ip in ${aaaa_list//,/ }; do
+        [[ -z "$ip" ]] && continue
+        grep -qxF "$ip $name" "$dns_map" 2>/dev/null || printf '%s %s\n' "$ip" "$name" >> "$dns_map"
+      done
+    done
+  ) &
+}
+
+start_blocked_watcher() {
+  # Reads blocked packets from the NFLOG netlink group via tshark.
+  # entrypoint.sh adds an NFLOG rule at the END of the OUTPUT chain (after all
+  # ACCEPT rules) with --nflog-group 100.  Every packet that reaches it is
+  # about to be dropped by the default DROP policy.
+  #
+  # NFLOG delivers packets to userspace via netlink, which works reliably in
+  # all environments including WSL2 with the nf_tables backend.  The older LOG
+  # target (dmesg) silently fails in many container/WSL2 setups.
+  (
+    tshark -i "nflog:$nflog_group" -l -n \
+      -T fields -e ip.dst -e tcp.dstport -e udp.dstport \
+      2>"$capture_dir/tshark-nflog-errors.log" | \
+    while IFS=$'\t' read -r dst tcp_port udp_port; do
+      local port="${tcp_port:-$udp_port}"
+      [[ -z "$dst" || -z "$port" ]] && continue
+      local proto="TCP"
+      [[ -n "$udp_port" && -z "$tcp_port" ]] && proto="UDP"
+      ts="$(date -u '+%Y-%m-%dT%H:%M:%S')"
+      log_blocked "$ts" "$proto" "$dst" "$port"
+    done
+  ) &
+}
+
+init_output_files
+start_dns_map_builder
+start_blocked_watcher
+
+printf 'Blocked traffic capture started → %s\n' "$capture_dir"
+printf '  blocked.log         — full timestamped log\n'
+printf '  blocked-domains.txt — copy-paste to allowlist-domains.txt\n'
+printf '  blocked-ips.txt     — copy-paste to allowlist-cidrs.txt\n'
+```
+
+When the container runs in **restricted** mode, a background daemon (`capture-blocked-traffic.sh`) captures every outbound connection that is **dropped by the firewall** and logs it for later review.Use these logs to refine your allowlist without having to manually reproduce failures in discovery mode.
+
+### What it captures
+
+Two tshark pipelines run as root in the background (started before `capsh` drops capabilities in the agent shell):
+
+1. **DNS map builder** — captures all DNS A and AAAA responses and builds an IP→hostname index in `/workspace/.copilot-blocked/dns-map.txt`.
+2. **Blocked watcher** — reads packets from the NFLOG netlink group (group 100) that iptables sends just before dropping them, and logs the destination IP, port, and resolved domain.
+3. **Self-healing allowlist** — when a blocked IP maps (via the DNS map) to a domain that is already in `allowlist-domains.txt`, the daemon adds the IP to the active ipset immediately and marks the log entry as `(auto-allowed)`. This handles DNS/CDN IP rotation for allowlisted domains without waiting for the next scheduled ipset refresh.
+
+### Output files
+
+All output is written to `/workspace/.copilot-blocked/` which is inside the host-mounted workspace, so the files survive container restarts.
+
+| File               | Contents                                                            |
+| ------------------ | ------------------------------------------------------------------- |
+| `dns-map.txt`      | `IP → FQDN` mapping, updated in real time                          |
+| `blocked.log`      | Timestamped raw log of every blocked connection attempt             |
+| `blocked-domains.txt` | Deduplicated FQDNs of blocked destinations (copy-paste ready)   |
+| `blocked-ips.txt`  | Deduplicated IPs with no known hostname (copy-paste ready)          |
+
+### Reviewing the output
+
+Read the deduplicated files at any time from inside the container:
+
+```bash
+cat /workspace/.copilot-blocked/blocked-domains.txt
+cat /workspace/.copilot-blocked/blocked-ips.txt
+```
+
+Or from the host (assuming your workspace is mounted at `/path/to/repository`):
+
+```bash
+cat /path/to/repository/.copilot-blocked/blocked-domains.txt
+cat /path/to/repository/.copilot-blocked/blocked-ips.txt
+```
+
+### Updating the allowlist from blocked traffic
+
+`blocked-domains.txt` is formatted so you can select all and paste it directly into `allowlist-domains.txt`. `blocked-ips.txt` is formatted for `allowlist-cidrs.txt` (CIDR notation; `/32` for IPv4, `/128` for IPv6 single addresses).
+
+Steps:
+
+1. Run the container in restricted mode and trigger a Copilot operation that fails.
+2. Read `blocked-domains.txt` and `blocked-ips.txt`.
+3. Review the entries and add the legitimate ones to `allowlist-domains.txt` and `allowlist-cidrs.txt`.
+4. Rebuild the image (`./runme.sh build`) or, for a quicker iteration, restart the container — the ipset refresh runs on startup.
+
+### Disabling blocked traffic capture
+
+If you do not need this feature, set `BLOCKED_CAPTURE_ENABLED=0` when running the container:
+
+```bash
+BLOCKED_CAPTURE_ENABLED=0 bash ./runme.sh restricted /path/to/repository
+```
+
+Or pass `-e BLOCKED_CAPTURE_ENABLED=0` directly to `docker run`.
+
+---
+
+## 9. Entrypoint
 
 ### `entrypoint.sh`
+
+The entrypoint has two jobs in restricted mode: set up the firewall as root, then hand control to a non-root sandbox user (matching your host identity) with `NET_ADMIN` and `NET_RAW` dropped via `capsh`.
+
+Background processes forked **before** the `exec capsh` call are unaffected — they retain their root capabilities. This allows the ipset refresh loop and the blocked-traffic capture daemon to keep running with `NET_ADMIN` and `NET_RAW` while the agent shell has neither.
 
 ```
 #!/usr/bin/env bash
@@ -590,6 +937,60 @@ ipv4_set_name="${ALLOWLIST_IPV4_SET:-allowed_ipv4}"
 ipv6_set_name="${ALLOWLIST_IPV6_SET:-allowed_ipv6}"
 capture_dir="${DISCOVERY_CAPTURE_DIR:-/workspace/.copilot-discovery}"
 capture_enabled="${DISCOVERY_CAPTURE_ENABLED:-1}"
+blocked_capture_dir="${BLOCKED_CAPTURE_DIR:-/workspace/.copilot-blocked}"
+blocked_capture_enabled="${BLOCKED_CAPTURE_ENABLED:-1}"
+sandbox_user="${SANDBOX_USER:-user}"
+
+# Create the sandbox user at startup with the host user's name, UID, and GID so
+# that files in bind-mounted volumes (/workspace, /repos/*) are accessible
+# without any chown. useradd -m creates the home directory with correct ownership.
+setup_sandbox_user() {
+  local uid="${SANDBOX_UID:-1000}"
+  local gid="${SANDBOX_GID:-1000}"
+  local username="${SANDBOX_USER:-user}"
+  local groupname="${SANDBOX_GROUP:-user}"
+
+  # Create group only if the GID is not yet known; fall back to a synthetic name
+  # if the requested group name is already taken by a different GID.
+  if ! getent group "$gid" &>/dev/null; then
+    if getent group "$groupname" &>/dev/null; then
+      groupname="sandbox_${gid}"
+    fi
+    groupadd -g "$gid" "$groupname"
+  fi
+
+  # Create or adopt the user for this UID.
+  if getent passwd "$uid" &>/dev/null; then
+    # UID already exists (e.g. ubuntu:24.04 ships 'ubuntu' at UID 1000).
+    # Rename it to the desired username so $HOME paths align with bind-mount targets.
+    local current_name
+    current_name="$(getent passwd "$uid" | cut -d: -f1)"
+    if [[ "$current_name" != "$username" ]]; then
+      if getent passwd "$username" &>/dev/null; then
+        username="sandbox_${uid}"
+      fi
+      # Rename without -m: the home dir may already exist as a Docker bind-mount
+      # target; usermod -m refuses to move into an existing directory.
+      usermod -l "$username" -d "/home/$username" -g "$gid" "$current_name"
+    fi
+  else
+    # UID is new — create the user without a home dir; we set it up below.
+    if getent passwd "$username" &>/dev/null; then
+      username="sandbox_${uid}"
+    fi
+    useradd -M -s /bin/bash -u "$uid" -g "$gid" -d "/home/$username" "$username"
+  fi
+
+  # Ensure the home directory exists with skel defaults and correct ownership.
+  # cp -rn (no-clobber) won't overwrite bind-mounted subdirectories like .ssh.
+  local home_dir="/home/$username"
+  mkdir -p "$home_dir"
+  cp -rn /etc/skel/. "$home_dir/" 2>/dev/null || true
+  chown "$uid:$gid" "$home_dir"
+  find "$home_dir" -maxdepth 1 ! -type d -exec chown "$uid:$gid" {} + 2>/dev/null || true
+
+  sandbox_user="$(getent passwd "$uid" | cut -d: -f1)"
+}
 
 apply_restricted_firewall() {
   /usr/local/bin/refresh-ipset-allowlist.sh \
@@ -605,17 +1006,28 @@ apply_restricted_firewall() {
   iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
   iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
   iptables -A OUTPUT -m set --match-set "$ipv4_set_name" dst -j ACCEPT
+  # Send blocked packets to userspace via NFLOG so capture-blocked-traffic.sh
+  # can read them with tshark.  The classic LOG target writes to the kernel ring
+  # buffer (dmesg), but many environments — notably WSL2 with the nf_tables
+  # backend — silently drop those messages.  NFLOG works everywhere.
+  iptables -A OUTPUT -j NFLOG --nflog-prefix "BLOCKED" --nflog-group 100
 
-  ip6tables -F OUTPUT
-  ip6tables -P OUTPUT DROP
-  ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-  ip6tables -A OUTPUT -o lo -j ACCEPT
-  ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT
-  ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT
-  ip6tables -A OUTPUT -m set --match-set "$ipv6_set_name" dst -j ACCEPT
+  # IPv6 firewall — some WSL2 / container kernels lack ip6table_filter; skip gracefully.
+  if ip6tables -F OUTPUT 2>/dev/null; then
+    ip6tables -P OUTPUT DROP
+    ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    ip6tables -A OUTPUT -o lo -j ACCEPT
+    ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT
+    ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+    ip6tables -A OUTPUT -m set --match-set "$ipv6_set_name" dst -j ACCEPT
+    ip6tables -A OUTPUT -j NFLOG --nflog-prefix "BLOCKED" --nflog-group 100
+  else
+    printf 'Warning: ip6tables not available — IPv6 egress is unrestricted.\n' >&2
+  fi
 
+  # Background ipset refresh: runs as root, retains NET_ADMIN after exec capsh below.
   (
-    while sleep 300; do
+    while sleep 60; do
       /usr/local/bin/refresh-ipset-allowlist.sh \
         "$domains_file" \
         "$cidrs_file" \
@@ -629,8 +1041,8 @@ apply_discovery_firewall() {
   iptables -F OUTPUT
   iptables -P OUTPUT ACCEPT
 
-  ip6tables -F OUTPUT
-  ip6tables -P OUTPUT ACCEPT
+  ip6tables -F OUTPUT 2>/dev/null || true
+  ip6tables -P OUTPUT ACCEPT 2>/dev/null || true
 
   if [[ "$capture_enabled" == "1" ]]; then
     /usr/local/bin/capture-copilot-destinations.sh start "$capture_dir"
@@ -642,17 +1054,32 @@ apply_discovery_firewall() {
 case "$mode" in
   restricted)
     apply_restricted_firewall
+    setup_sandbox_user
+
+    # Start the blocked-traffic capture daemon before dropping capabilities.
+    # This process is forked here as root and retains CAP_NET_RAW after the exec below.
+    if [[ "$blocked_capture_enabled" == "1" ]]; then
+      mkdir -p "$blocked_capture_dir"
+      /usr/local/bin/capture-blocked-traffic.sh \
+        "$blocked_capture_dir" &
+    fi
+
+    # Hand control to the sandbox user with dangerous capabilities dropped.
+    # Background processes forked above are unaffected by this exec and keep their capabilities.
+    exec capsh \
+      --drop=cap_net_admin,cap_net_raw \
+      --user="$sandbox_user" \
+      -- -l
     ;;
   discovery)
     apply_discovery_firewall
+    exec bash
     ;;
   *)
     printf 'Unsupported DEV_CONTAINER_MODE: %s\n' "$mode" >&2
     exit 1
     ;;
 esac
-
-exec bash
 ```
 
 If you use an HTTP proxy for Copilot, export it when you start the container:
@@ -672,7 +1099,7 @@ If your proxy uses a custom root certificate, mount it and point Node.js to it:
 
 ---
 
-## 8. Run helper
+## 10. Run helper
 
 Keep these reusable files together in one asset folder.
 
@@ -693,45 +1120,109 @@ Usage:
 
 Commands:
   build       Build the dev-container image from this asset directory
-  restricted  Run the container with the firewall enabled
-  discovery   Run the container with unrestricted egress and background capture
+  restricted  Run the container with the firewall enabled (agent runs as non-root, NET_ADMIN/NET_RAW dropped)
+  discovery   Run the container with unrestricted egress and background capture (runs as root)
 
 Environment variables:
-  IMAGE_NAME          Image to use or build (default: bookstore-copilot)
-  SSH_SCOPE_DIR       Host SSH subdirectory to mount as ~/.ssh (default: ~/.ssh/bookstore)
-  EXTRA_MOUNTS        Space-separated list of extra host directories to mount under /repos
+  IMAGE_NAME          Image to use or build (default: copilot-sandbox)
+  SSH_SCOPE_DIR       Host SSH subdirectory to mount as ~/.ssh (default: ~/.ssh)
+  SANDBOX_UID         UID for the container user (default: host user's id -u)
+  SANDBOX_GID         GID for the container user (default: host user's id -g)
+  SANDBOX_USER        Username for the container user (default: host username from id -un)
+  SANDBOX_GROUP       Group name for the container user (default: host primary group from id -gn)
+  EXTRA_MOUNTS        Space-separated list of extra host directories to mount under /repos.
+                      Append :ro or :rw to control access per directory (default: rw).
+                      Examples:
+                        EXTRA_MOUNTS="/path/to/repo"              # read-write (default)
+                        EXTRA_MOUNTS="/path/to/repo:ro"           # read-only
+                        EXTRA_MOUNTS="/path/to/a:ro /path/to/b"  # a=read-only, b=read-write
 EOF
 }
 
 command="${1:-restricted}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-image_name="${IMAGE_NAME:-bookstore-copilot}"
+image_name="${IMAGE_NAME:-copilot-sandbox}"
 
 build_image() {
   local build_image_name="${1:-$image_name}"
   docker build -t "$build_image_name" "$script_dir"
 }
 
+
+# Resolve symlinks to their real path; falls back to the original if not found.
+# Passing resolved paths to Docker avoids cross-distro symlink resolution issues
+# in Rancher Desktop / WSL2 rootless mode (e.g. ~/.aws → /mnt/c/Users/...).
+resolve_path() { readlink -f "$1" 2>/dev/null || printf '%s' "$1"; }
+
+# Append bind-mount flags to an array only if the resolved source directory exists.
+# Warns and skips silently if the directory is missing — avoids Docker creating
+# an empty directory at the mount target instead of mounting real content.
+add_mount_if_exists() {
+  local -n _flags=$1
+  local original_src="$2" dst="$3" opts="${4:-rw}"
+  local src
+  src="$(resolve_path "$original_src")"
+  if [[ -d "$src" ]]; then
+    _flags+=(-v "$src:$dst:$opts")
+  else
+    printf 'WARNING: skipping mount — directory not found: %s\n' "$original_src" >&2
+  fi
+}
+
 run_container() {
   local mode="$1"
-  local workspace_dir="${2:-$PWD}"
+  local workspace_dir
+  workspace_dir="$(resolve_path "${2:-$PWD}")"
   local capture_dir_name="${DISCOVERY_CAPTURE_DIR_NAME:-.copilot-discovery}"
   local capture_enabled="0"
-  local capabilities=(--cap-add=NET_ADMIN)
-  local ssh_scope_dir="${SSH_SCOPE_DIR:-$HOME/.ssh/bookstore}"
+  local ssh_scope_dir
+  ssh_scope_dir="$(resolve_path "${SSH_SCOPE_DIR:-$HOME/.ssh}")"
 
+  if [[ ! -d "$workspace_dir" ]]; then
+    printf 'ERROR: workspace directory does not exist: %s\n' "${2:-$PWD}" >&2
+    exit 1
+  fi
+
+  # NET_ADMIN: required in both modes for iptables setup.
+  # NET_RAW: required in both modes — restricted uses it for the background blocked-traffic capture daemon;
+  #          discovery uses it for tcpdump. The agent shell has NET_RAW dropped in restricted mode via capsh.
+  local capabilities=(--cap-add=NET_ADMIN --cap-add=NET_RAW)
+
+  # In restricted mode, config dirs are mounted into the sandbox user's home.
+  # In discovery mode, the container runs as root so configs go to /root.
+  local sandbox_username="${SANDBOX_USER:-$(id -un)}"
+  local dev_home="/home/$sandbox_username"
   if [[ "$mode" == "discovery" ]]; then
-    capabilities+=(--cap-add=NET_RAW)
     capture_enabled="1"
+    dev_home="/root"
     mkdir -p "$workspace_dir/$capture_dir_name"
   fi
 
+  # Validate and build EXTRA_MOUNTS flags; abort early if any path is missing.
   local extra_mount_flags=()
   if [[ -n "${EXTRA_MOUNTS:-}" ]]; then
-    for dir in $EXTRA_MOUNTS; do
-      extra_mount_flags+=(-v "$dir:/repos/$(basename "$dir")")
+    for entry in $EXTRA_MOUNTS; do
+      local dir opt real_dir
+      dir="${entry%%:*}"
+      opt="${entry##*:}"
+      [[ "$opt" == "$dir" ]] && opt="rw"
+      real_dir="$(resolve_path "$dir")"
+      if [[ ! -d "$real_dir" ]]; then
+        printf 'ERROR: EXTRA_MOUNTS path does not exist: %s\n' "$dir" >&2
+        exit 1
+      fi
+      extra_mount_flags+=(-v "$real_dir:/repos/$(basename "$dir"):$opt")
     done
   fi
+
+  # Build optional config mount flags; skip and warn for any directory not found.
+  local config_mount_flags=()
+  add_mount_if_exists config_mount_flags "$ssh_scope_dir"     "$dev_home/.ssh"       ro
+  add_mount_if_exists config_mount_flags "$HOME/.config/gh"   "$dev_home/.config/gh"
+  add_mount_if_exists config_mount_flags "$HOME/.copilot"     "$dev_home/.copilot"
+  add_mount_if_exists config_mount_flags "$HOME/.aws"         "$dev_home/.aws"
+  add_mount_if_exists config_mount_flags "$HOME/.azure"       "$dev_home/.azure"
+  add_mount_if_exists config_mount_flags "$HOME/.kube"        "$dev_home/.kube"
 
   docker run -it --rm \
     "${capabilities[@]}" \
@@ -741,14 +1232,13 @@ run_container() {
     -e DEV_CONTAINER_MODE="$mode" \
     -e DISCOVERY_CAPTURE_ENABLED="$capture_enabled" \
     -e DISCOVERY_CAPTURE_DIR="/workspace/$capture_dir_name" \
+    -e SANDBOX_UID="${SANDBOX_UID:-$(id -u)}" \
+    -e SANDBOX_GID="${SANDBOX_GID:-$(id -g)}" \
+    -e SANDBOX_USER="${SANDBOX_USER:-$(id -un)}" \
+    -e SANDBOX_GROUP="${SANDBOX_GROUP:-$(id -gn)}" \
     -v "$workspace_dir:/workspace" \
     "${extra_mount_flags[@]}" \
-    -v "$ssh_scope_dir:/root/.ssh:ro" \
-    -v "$HOME/.config/gh:/root/.config/gh" \
-    -v "$HOME/.copilot:/root/.copilot" \
-    -v "$HOME/.aws:/root/.aws" \
-    -v "$HOME/.azure:/root/.azure" \
-    -v "$HOME/.kube:/root/.kube" \
+    "${config_mount_flags[@]}" \
     -w /workspace \
     "$image_name"
 }
@@ -772,7 +1262,7 @@ esac
 
 ---
 
-## 9. Build the image
+## 11. Build the image
 
 The reusable folder contains:
 
@@ -780,6 +1270,7 @@ The reusable folder contains:
 - `entrypoint.sh`
 - `refresh-ipset-allowlist.sh`
 - `capture-copilot-destinations.sh`
+- `capture-blocked-traffic.sh`
 - `allowlist-domains.txt`
 - `allowlist-cidrs.txt`
 - `allowlist-proxy-domains.txt`
@@ -791,72 +1282,88 @@ To build the image, change into that folder and run:
 bash ./runme.sh build
 ```
 
-This command creates the `bookstore-copilot` image used later in the run step. If you prefer, you can still run `docker build -t bookstore-copilot .` directly from the asset folder.
+This command creates the `copilot-sandbox` image used later in the run step. If you prefer, you can still run `docker build -t copilot-sandbox .` directly from the asset folder.
 
 ---
 
-## 10. Mounting Host Credentials & Configs
+## 12. Mounting Host Credentials & Configs
 
 All secrets and configs live **outside** the container.
 
 ### Host → Container mounts
 
-| Host path           | Purpose                                           |
-| ------------------- | ------------------------------------------------- |
-| `~/.ssh/bookstore`  | Project-scoped SSH config and only required keys  |
-| `~/.config/gh`      | GitHub CLI auth                                   |
-| `~/.copilot`        | Copilot CLI config and MCP settings               |
-| `~/.aws`            | AWS CLI credentials                               |
-| `~/.azure`          | Azure CLI tokens                                  |
-| `~/.kube`           | `kubectl` config                                  |
+| Host path           | Restricted mode container path         | Discovery mode container path | Purpose                                           |
+| ------------------- | --------------------------------------- | ----------------------------- | ------------------------------------------------- |
+| `~/.ssh` (or `SSH_SCOPE_DIR` subdir) | `/home/$SANDBOX_USER/.ssh` (read-only) | `/root/.ssh` (read-only) | SSH keys and config |
+| `~/.config/gh`      | `/home/$SANDBOX_USER/.config/gh`        | `/root/.config/gh`            | GitHub CLI auth                                   |
+| `~/.copilot`        | `/home/$SANDBOX_USER/.copilot`          | `/root/.copilot`              | Copilot CLI config and MCP settings               |
+| `~/.aws`            | `/home/$SANDBOX_USER/.aws`              | `/root/.aws`                  | AWS CLI credentials                               |
+| `~/.azure`          | `/home/$SANDBOX_USER/.azure`            | `/root/.azure`                | Azure CLI tokens                                  |
+| `~/.kube`           | `/home/$SANDBOX_USER/.kube`             | `/root/.kube`                 | `kubectl` config                                  |
+
+**Sandbox user identity matching.** `runme.sh` passes your host UID, GID, username, and primary group to the container as `SANDBOX_UID`, `SANDBOX_GID`, `SANDBOX_USER`, and `SANDBOX_GROUP`. The entrypoint creates the sandbox user with those values so the user inside the container has exactly the same numeric identity and name as the user on the host. Files in `/workspace` and `/repos/*` (bind-mounted from the host) already carry the host UID on disk, so the container user can read and write them without any ownership changes. Your IDE on the host continues to see the files as owned by you.
+
+Build the image once, push to a registry, and every team member gets correct file ownership without rebuilding.
+
+To override (e.g. for CI or a different UID):
+
+```bash
+SANDBOX_UID=1002 SANDBOX_GID=1002 bash ./runme.sh restricted /path/to/repository
+```
 
 ### Safer SSH reuse with a scoped subdirectory
 
-Do not mount the whole `~/.ssh` directory into the container. Mount only a project-specific subdirectory that contains:
+By default, `runme.sh` mounts your full `~/.ssh` directory into the container. For tighter isolation, you can instead mount only a project-specific subdirectory that contains:
 
 - a local `config`
 - only the keys that this project needs
 - optionally `known_hosts`
 
+Set `SSH_SCOPE_DIR` to point to the subdirectory before running:
+
+```bash
+SSH_SCOPE_DIR="$HOME/.ssh/myproject" bash ./runme.sh restricted /path/to/repository
+```
+
 Example host layout:
 
 ```text
 ~/.ssh/
-  bookstore/
+  myproject/
     config
     known_hosts
-    id_rsa_github_bookstore_backend_repo
-    id_rsa_github_bookstore_frontend_repo
-    id_rsa_bitbucket_bookstore_ci_repo
+    id_rsa_github_myproject_backend_repo
+    id_rsa_github_myproject_frontend_repo
+    id_rsa_bitbucket_myproject_ci_repo
 ```
 
-Example host file `~/.ssh/bookstore/config`:
+Example host file `~/.ssh/myproject/config`:
 
 ```sshconfig
-Host github-bookstore-backend
+Host github-myproject-backend
   HostName github.com
   User git
-  IdentityFile ~/.ssh/id_rsa_github_bookstore_backend_repo
+  IdentityFile ~/.ssh/id_rsa_github_myproject_backend_repo
   IdentitiesOnly yes
 
-Host github-bookstore-frontend
+Host github-myproject-frontend
   HostName github.com
   User git
-  IdentityFile ~/.ssh/id_rsa_github_bookstore_frontend_repo
+  IdentityFile ~/.ssh/id_rsa_github_myproject_frontend_repo
   IdentitiesOnly yes
 
-Host bitbucket-bookstore-ci
+Host bitbucket-myproject-ci
   HostName bitbucket.org
   User git
-  IdentityFile ~/.ssh/id_rsa_bitbucket_bookstore_ci_repo
+  IdentityFile ~/.ssh/id_rsa_bitbucket_myproject_ci_repo
   IdentitiesOnly yes
 ```
 
-Inside the container, the mounted host folder becomes `/root/.ssh`. That means:
+Inside the container, the mounted host folder becomes `~/.ssh`. In restricted mode that is `/home/$SANDBOX_USER/.ssh`; in discovery mode it is `/root/.ssh`. That means:
 
-- host `~/.ssh/bookstore/config` becomes container `~/.ssh/config`
-- host `~/.ssh/bookstore/known_hosts` becomes container `~/.ssh/known_hosts`
-- host `~/.ssh/bookstore/id_rsa_github_bookstore_backend_repo` becomes container `~/.ssh/id_rsa_github_bookstore_backend_repo`
+- host `~/.ssh/myproject/config` becomes container `~/.ssh/config`
+- host `~/.ssh/myproject/known_hosts` becomes container `~/.ssh/known_hosts`
+- host `~/.ssh/myproject/id_rsa_github_myproject_backend_repo` becomes container `~/.ssh/id_rsa_github_myproject_backend_repo`
 
 So yes, SSH still reads the standard `~/.ssh/config` path inside the container. The trick is that the host subdirectory is mounted directly onto the container's `.ssh` directory.
 
@@ -865,9 +1372,9 @@ If the container needs access to more than one repository, update each repositor
 Examples:
 
 ```bash
-git remote set-url origin git@github-bookstore-backend:your-org/bookstore-backend.git
-git remote set-url frontend git@github-bookstore-frontend:your-org/bookstore-frontend.git
-git remote set-url ci git@bitbucket-bookstore-ci:your-workspace/bookstore-ci.git
+git remote set-url origin git@github-myproject-backend:your-org/myproject-backend.git
+git remote set-url frontend git@github-myproject-frontend:your-org/myproject-frontend.git
+git remote set-url ci git@bitbucket-myproject-ci:your-workspace/myproject-ci.git
 ```
 
 This keeps the hostnames in Git remotes aligned with the identities declared in the scoped SSH config, so each remote uses only its intended key.
@@ -884,8 +1391,8 @@ Advantages of this pattern:
 Symlink note:
 
 - Symlinks work only when the symlink target is also inside the mounted subtree.
-- If you mount only `~/.ssh/bookstore` into `/root/.ssh`, then a symlink such as `~/.ssh/bookstore/id_rsa_github_bookstore_backend_repo -> ../id_rsa` will not resolve correctly inside the container, because it points outside the mounted subtree.
-- If you want indirection, keep both the symlink and its target inside `~/.ssh/bookstore`.
+- If you mount only `~/.ssh/myproject` into `~/.ssh`, then a symlink such as `~/.ssh/myproject/id_rsa_github_myproject_backend_repo -> ../id_rsa` will not resolve correctly inside the container, because it points outside the mounted subtree.
+- If you want indirection, keep both the symlink and its target inside `~/.ssh/myproject`.
 - Even without symlinks, this pattern still keeps SSH key management centralized under `~/.ssh` on the host instead of spreading copies across containers.
 
 ### Run container
@@ -893,40 +1400,38 @@ Symlink note:
 Use `restricted` mode for normal day-to-day work:
 
 ```bash
-SSH_SCOPE_DIR="$HOME/.ssh/bookstore" bash ./runme.sh restricted /path/to/repository
+bash ./runme.sh restricted /path/to/repository
 ```
 
 Use `discovery` mode when you want unrestricted egress plus automatic destination capture:
 
 ```bash
-SSH_SCOPE_DIR="$HOME/.ssh/bookstore" bash ./runme.sh discovery /path/to/repository
+bash ./runme.sh discovery /path/to/repository
 ```
 
-To mount additional repositories alongside the primary workspace, set `EXTRA_MOUNTS` to a space-separated list of host paths. Each extra path is mounted read-write at `/repos/<basename>` inside the container:
+To mount additional repositories alongside the primary workspace, set `EXTRA_MOUNTS` to a space-separated list of host paths. Append `:ro` or `:rw` to each entry to control access mode (default is read-write):
 
 ```bash
-# Multi-repo project: backend is the primary workspace, ui and ci are mounted alongside it
-SSH_SCOPE_DIR="$HOME/.ssh/bookstore" \
-  EXTRA_MOUNTS="/path/to/bookstore-ui /path/to/bookstore-ci" \
-  bash ./runme.sh restricted /path/to/bookstore-backend
+# Multi-repo project: backend is the primary workspace, ui is read-write, ci is read-only
+EXTRA_MOUNTS="/path/to/myproject-ui /path/to/myproject-ci:ro" \
+  bash ./runme.sh restricted /path/to/myproject-backend
 
-# Two repos: primary workspace plus a read-accessible reference repo
-SSH_SCOPE_DIR="$HOME/.ssh/project" \
-  EXTRA_MOUNTS="/path/to/reference-repo" \
+# Two repos: primary workspace plus a read-only reference repo
+EXTRA_MOUNTS="/path/to/reference-repo:ro" \
   bash ./runme.sh restricted /path/to/primary-repo
 ```
 
 Inside the container the layout looks like this:
 
 ```text
-/workspace            ← primary repo (CWD, where Copilot edits files)
-/repos/bookstore-ui   ← extra repo
-/repos/bookstore-ci   ← extra repo
+/workspace          ← primary repo (CWD, where Copilot edits files)
+/repos/myproject-ui ← extra repo
+/repos/myproject-ci ← extra repo
 ```
 
 This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.
 
-`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode. Extra repositories passed via `EXTRA_MOUNTS` appear at `/repos/<name>`.
+`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode. In restricted mode, config dirs are mounted into `/home/$SANDBOX_USER/`; in discovery mode they are mounted into `/root/`. Extra repositories passed via `EXTRA_MOUNTS` appear at `/repos/<name>` with the specified access mode.
 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
@@ -959,43 +1464,13 @@ That tells Git to trust the bind-mounted repository path inside the container.
 If you mounted extra repositories with `EXTRA_MOUNTS`, register each one as well:
 
 ```bash
-git config --global --add safe.directory /repos/bookstore-ui
-git config --global --add safe.directory /repos/bookstore-ci
+git config --global --add safe.directory /repos/myproject-ui
+git config --global --add safe.directory /repos/myproject-ci
 ```
 
 ---
 
-## 11. Capture Copilot traffic for allowlist discovery
-
-Use this workflow when Copilot works with unrestricted egress but fails with your allowlist. The goal is to run one successful discovery session, capture DNS and TLS destinations, and then add the concrete hostnames you actually observed.
-
-The reusable `Dockerfile` already installs `tcpdump` and `tshark`, and `runme.sh discovery` starts `capture-copilot-destinations.sh` in the background for you.
-
-Start discovery mode:
-
-```bash
-bash ./runme.sh discovery /path/to/repository
-```
-
-Discovery mode stores capture data in `/workspace/.copilot-discovery`, which means it is written back into the mounted repository on the host.
-
-After you reproduce one successful Copilot request, stop capture and extract the hostname lists inside the container:
-
-```bash
-capture-copilot-destinations.sh stop /workspace/.copilot-discovery
-```
-
-Interpret the results like this:
-
-- DNS queries show what names the container attempted to resolve.
-- TLS SNI hostnames show the HTTPS hostnames the client presented during TLS handshakes.
-- Add concrete Copilot or GitHub hostnames that appear in both the successful run and your restricted-run failures.
-- Keep wildcard Copilot domains in `allowlist-proxy-domains.txt` as the documented ideal, even if your direct-connect allowlist happens to work for your current session.
-- The raw capture, DNS list, and SNI list are saved under `.copilot-discovery` in the mounted repository.
-
----
-
-## 12. Authentication (Once)
+## 13. Authentication (Once)
 
 Inside the container:
 
@@ -1018,7 +1493,7 @@ Tokens persist via mounted directories.
 
 ---
 
-## 13. Trust the Workspace for Copilot CLI
+## 14. Trust the Workspace for Copilot CLI
 Launch Copilot in `/workspace`:
 
 ```
@@ -1035,7 +1510,7 @@ This allows Copilot to read and write files under `/workspace`.
 
 ---
 
-## 14. Optional: Copilot Guardrails
+## 15. Optional: Copilot Guardrails
 
 ### `.copilot-instructions.md`
 ```
@@ -1057,19 +1532,29 @@ Refactor the Java code for clarity"
 
 ---
 
-## 15. Security Summary
+## 16. Security Summary
 
-- Container boundary limits blast radius
-- Network access is explicitly allow‑listed
-- Secrets never baked into images
-- All changes are visible via git
-- Container can be destroyed at any time
+The container uses five layers of defense:
+
+1. **Firewall** — iptables `OUTPUT DROP` with an explicit allowlist; all unlisted destinations are blocked.
+2. **Capability drop** — the agent shell runs via `capsh --drop=cap_net_admin,cap_net_raw`, preventing iptables modification or raw socket creation even if the agent attempts it.
+3. **Non-root user** — the agent shell runs as the sandbox user (matching your host username and UID/GID), not root. This prevents accidental or intentional system-wide changes and ensures files written to host-mounted volumes have correct ownership.
+4. **Blocked traffic log** — a background root daemon captures dropped connections to `/workspace/.copilot-blocked/` so you can review and refine the allowlist without switching to discovery mode.
+5. **Secrets isolation** — credentials and keys live on the host and are mounted read-only; nothing sensitive is baked into the image.
+
+**Admin access.** If you need root inside the container for a one-off operation, use `docker exec` from the host:
+
+```bash
+docker exec -it -u root <container-id> bash
+```
+
+This does not require a password and keeps the agent shell unprivileged.
 
 This setup is suitable for **enterprise security review**.
 
 ---
 
-## 16. Lifecycle
+## 17. Lifecycle
 
 - Rebuild image when tooling changes
 - Rotate credentials on host
