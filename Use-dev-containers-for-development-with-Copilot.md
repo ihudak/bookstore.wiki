@@ -1,8 +1,8 @@
-# GitHub Copilot CLI Dev Container
+# GitHub Copilot CLI AI Container
 
 ## End-to-end setup
 
-This document shows you how to run GitHub Copilot CLI inside a locked-down dev container for **[https://github.com/ihudak/bookstore](https://github.com/ihudak/bookstore)**.
+This document shows you how to run GitHub Copilot CLI inside a locked-down AI container for **[https://github.com/ihudak/bookstore](https://github.com/ihudak/bookstore)**.
 
 Some AI tasks take hours, so the **goal** is: make long Copilot workflows easier to approve without giving the agent broad access to your workstation or confidential data.
 
