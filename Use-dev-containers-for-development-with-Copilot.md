@@ -648,7 +648,7 @@ Notes:
 - `getent ahostsv4` and `getent ahostsv6` return all current A and AAAA answers instead of only one record.
 - The script warns and continues if a concrete hostname does not resolve at refresh time.
 - Run this script at container startup and refresh it periodically so GitHub/CDN IP rotation does not break Copilot mid-session.
-- `allowlist-proxy-domains.txt` contains wildcard patterns (e.g. `*.githubcopilot.com`) used by the upstream proxy or FQDN firewall. These patterns are not fed into `iptables` directly, but `capture-blocked-traffic.sh` reads them at startup and auto-allows any blocked IP whose resolved domain matches a wildcard pattern via the self-healing path.
+- `allowlist-proxy-domains.txt` contains wildcard patterns (e.g. `*.githubcopilot.com`) used by the self-healing daemon to reactively auto-allow blocked IPs whose resolved domain matches a pattern. If you also have an upstream proxy or FQDN firewall, keep these patterns there too for proactive enforcement.
 - IPv6 is worth handling in 2026 because many networks and CDN edges already return AAAA answers.
 - Dual-stack filtering only helps if your Docker daemon and network are configured to provide IPv6 connectivity to the container.
 
@@ -1579,13 +1579,14 @@ Refactor the Java code for clarity"
 
 ## 16. Security Summary
 
-The container uses five layers of defense:
+The container uses six layers of defense:
 
 1. **Firewall** — iptables `OUTPUT DROP` with an explicit allowlist; all unlisted destinations are blocked.
 2. **Capability drop** — the agent shell runs via `capsh --drop=cap_net_admin,cap_net_raw`, preventing iptables modification or raw socket creation even if the agent attempts it.
 3. **Non-root user** — the agent shell runs as the sandbox user (matching your host username and UID/GID), not root. This prevents accidental or intentional system-wide changes and ensures files written to host-mounted volumes have correct ownership.
-4. **Blocked traffic log** — a background root daemon captures dropped connections to `/workspace/.copilot-blocked/` so you can review and refine the allowlist without switching to discovery mode.
-5. **Secrets isolation** — credentials and keys live on the host and are mounted read-only; nothing sensitive is baked into the image.
+4. **Self-healing allowlist** — when a blocked IP maps to a domain in `allowlist-domains.txt` or matching a wildcard pattern in `allowlist-proxy-domains.txt`, the daemon adds the IP to the active ipset immediately. This is tamper-proof: the internal lookup tables (DNS map, domain caches) live in a root-only directory (`/run/copilot-blocked-internal`, mode 700) that the sandbox user cannot read, write, or list. DNS responses cannot be spoofed because `CAP_NET_RAW` is dropped. Set `SELF_HEALING_ENABLED=0` to disable self-healing entirely if your security policy requires strictly static allowlists.
+5. **Blocked traffic log** — a background root daemon captures dropped connections to `/workspace/.copilot-blocked/` so you can review and refine the allowlist without switching to discovery mode.
+6. **Secrets isolation** — credentials and keys live on the host and are mounted read-only; nothing sensitive is baked into the image.
 
 **Admin access.** If you need root inside the container for a one-off operation, use `docker exec` from the host:
 
