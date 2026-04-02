@@ -115,11 +115,12 @@ If you use MCP servers, also allowlist the systems those MCP servers call. For e
 
 Important:
 
-- Plain `iptables` rules are not enough for Copilot by themselves, because GitHub requires wildcard FQDNs and the backing IPs can change over time.
+- Plain `iptables` rules alone cannot pre-resolve wildcard FQDNs, and the backing IPs can change over time.
 - The working pattern is:
   - use runtime DNS refresh into separate IPv4 and IPv6 `ipset` sets for concrete hostnames
   - allow or block IPv6 deliberately; do not ignore it
-  - send Copilot wildcard traffic through an HTTP proxy or another FQDN-aware firewall
+  - use the self-healing daemon to reactively auto-allow IPs that match wildcard patterns in `allowlist-proxy-domains.txt`
+  - optionally, send Copilot wildcard traffic through an HTTP proxy or another FQDN-aware firewall for proactive enforcement
 
 This applies to:
 
@@ -215,18 +216,19 @@ The original one-time `dig +short A` approach is too weak for Copilot. It misses
 
 1. A hostname can return many IPv4 addresses, not just one.
 2. The addresses can change after the image is built.
-3. GitHub Copilot requires wildcard FQDNs such as `*.githubcopilot.com`, which plain `iptables` cannot express safely.
+3. GitHub Copilot requires wildcard FQDNs such as `*.githubcopilot.com`, which plain `iptables` cannot pre-resolve into IP addresses.
 
-The fix is to split network control into two layers:
+The fix is to split network control into three layers:
 
 - `ipset` + `iptables` for concrete hostnames and CIDRs
-- an HTTP proxy or other FQDN-aware firewall for Copilot wildcard domains
+- the self-healing daemon for reactive wildcard domain matching (auto-allows IPs when their resolved domain matches a pattern in `allowlist-proxy-domains.txt`)
+- optionally, an HTTP proxy or other FQDN-aware firewall for proactive wildcard enforcement
 
 Also block IPv6 unless you explicitly maintain a separate IPv6 allowlist. Otherwise the application can bypass your IPv4-only rules by connecting over IPv6.
 
 ### GitHub Copilot allowlist to preserve
 
-These entries come from the current GitHub firewall guidance and should stay in your upstream proxy or FQDN-aware firewall policy:
+These entries come from the current GitHub firewall guidance. If you use an upstream proxy or FQDN-aware firewall, keep them in that policy as well:
 
 ```
 github.com
@@ -255,8 +257,8 @@ copilot-reports-*.b01.azurefd.net
 Practical direct-connect note:
 
 - GitHub's public guidance still treats the Copilot domains above as wildcard requirements.
-- On a developer-controlled machine without access to a corporate proxy or firewall, the best you can do is collect concrete FQDNs that resolve today and refresh them often.
-- The concrete hosts in `allowlist-domains.txt` below are a pragmatic direct-connect set, not a completeness guarantee.
+- Without a corporate proxy, the self-healing daemon provides reactive coverage: it auto-allows IPs whose resolved domains match these wildcard patterns. The first packet to a previously-unseen IP is dropped, but TCP retransmit succeeds within seconds.
+- The concrete hosts in `allowlist-domains.txt` below cover the known endpoints proactively; the wildcard patterns in `allowlist-proxy-domains.txt` catch the rest via self-healing.
 
 #### `allowlist-domains.txt` (concrete domains resolved into `ipset`)
 ```
@@ -405,7 +407,7 @@ services.gradle.org
 # Do not use broad catch-all entries such as ::/0 in this file.
 ```
 
-#### `allowlist-proxy-domains.txt` (must be enforced by a proxy or FQDN-aware firewall, not plain `iptables`)
+#### `allowlist-proxy-domains.txt` (wildcard patterns — enforced by self-healing daemon and optionally by an upstream proxy)
 ```
 *.githubcopilot.com
 *.individual.githubcopilot.com
@@ -655,7 +657,7 @@ Notes:
 - Use `iptables` for localhost, DNS, and the `allowed_ipv4` set of currently resolved IPv4 targets.
 - Use `ip6tables` for localhost, DNS, and the `allowed_ipv6` set of currently resolved IPv6 targets.
 - If you have a corporate proxy, set `HTTP_PROXY` and `HTTPS_PROXY` for the container and allow only the proxy IP in `allowlist-cidrs.txt`.
-- If you do not have a proxy, expect the direct-connect setup to remain less stable because wildcard Copilot domains still cannot be represented exactly with `iptables`.
+- If you do not have a proxy, the self-healing daemon handles wildcard Copilot domains reactively: the first packet to a new IP is dropped, but the daemon auto-allows it within seconds if the resolved domain matches a wildcard pattern in `allowlist-proxy-domains.txt`. A proxy is still the most robust option but is no longer strictly required.
 - If you want unrestricted Internet access, do not try to express it through `allowlist-cidrs.txt`. Switch the firewall policy itself to `ACCEPT`.
 
 ---
@@ -685,7 +687,7 @@ Interpret the results like this:
 - DNS queries show what names the container attempted to resolve.
 - TLS SNI hostnames show the HTTPS hostnames the client presented during TLS handshakes.
 - Add concrete Copilot or GitHub hostnames that appear in both the successful run and your restricted-run failures.
-- Keep wildcard Copilot domains in `allowlist-proxy-domains.txt` as the documented ideal, even if your direct-connect allowlist happens to work for your current session.
+- Keep wildcard Copilot domains in `allowlist-proxy-domains.txt` — the self-healing daemon uses them to auto-allow matching IPs, and they also serve as the reference for any upstream proxy or FQDN-aware firewall.
 - The raw capture, DNS list, and SNI list are saved under `.copilot-discovery` in the mounted repository.
 
 ---
