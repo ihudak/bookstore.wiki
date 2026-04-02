@@ -1,8 +1,8 @@
-# GitHub Copilot CLI AI Container
+# GitHub Copilot CLI Dev Container
 
 ## End-to-end setup
 
-This document shows you how to run GitHub Copilot CLI inside a locked-down AI container for **[https://github.com/ihudak/bookstore](https://github.com/ihudak/bookstore)**.
+This document shows you how to run GitHub Copilot CLI inside a locked-down dev container for **[https://github.com/ihudak/bookstore](https://github.com/ihudak/bookstore)**.
 
 Some AI tasks take hours, so the **goal** is: make long Copilot workflows easier to approve without giving the agent broad access to your workstation or confidential data.
 
@@ -646,8 +646,8 @@ Notes:
 - `getent ahostsv4` and `getent ahostsv6` return all current A and AAAA answers instead of only one record.
 - The script warns and continues if a concrete hostname does not resolve at refresh time.
 - Run this script at container startup and refresh it periodically so GitHub/CDN IP rotation does not break Copilot mid-session.
-- `allowlist-proxy-domains.txt` is documentation for the upstream proxy or FQDN firewall. Do not try to feed wildcard entries into plain `iptables`.
-- IPv6 is worth handling in 2026 because many networks and CDN edges already return AAAA answers, but adding IPv6 support still does not solve the wildcard-domain problem.
+- `allowlist-proxy-domains.txt` contains wildcard patterns (e.g. `*.githubcopilot.com`) used by the upstream proxy or FQDN firewall. These patterns are not fed into `iptables` directly, but `capture-blocked-traffic.sh` reads them at startup and auto-allows any blocked IP whose resolved domain matches a wildcard pattern via the self-healing path.
+- IPv6 is worth handling in 2026 because many networks and CDN edges already return AAAA answers.
 - Dual-stack filtering only helps if your Docker daemon and network are configured to provide IPv6 connectivity to the container.
 
 ### Recommended runtime behavior
@@ -705,18 +705,28 @@ set -euo pipefail
 # Usage: capture-blocked-traffic.sh [capture_dir]
 #
 # Writes to <capture_dir>:
-#   dns-map.txt          live IP → FQDN lookup table (internal, not for editing)
 #   blocked.log          timestamped log of every blocked destination
 #   blocked-domains.txt  deduplicated domains  → copy-paste into allowlist-domains.txt
 #   blocked-ips.txt      deduplicated IPs      → copy-paste into allowlist-cidrs.txt
+#
+# Internal state (dns-map, caches) is stored under a root-only directory
+# (/run/copilot-blocked-internal by default) so the sandbox user cannot
+# tamper with the self-healing lookup tables.
 
 capture_dir="${1:-/workspace/.copilot-blocked}"
 nflog_group="${NFLOG_GROUP:-100}"
 domains_file="${ALLOWLIST_DOMAINS_FILE:-/tmp/allowlist-domains.txt}"
+proxy_domains_file="${ALLOWLIST_PROXY_DOMAINS_FILE:-/tmp/allowlist-proxy-domains.txt}"
 ipv4_set_name="${ALLOWLIST_IPV4_SET:-allowed_ipv4}"
 ipv6_set_name="${ALLOWLIST_IPV6_SET:-allowed_ipv6}"
+self_healing="${SELF_HEALING_ENABLED:-1}"
 
-dns_map="$capture_dir/dns-map.txt"
+# Internal state directory — root-only, not on the bind-mounted workspace.
+internal_dir="/run/copilot-blocked-internal"
+mkdir -p "$internal_dir"
+chmod 700 "$internal_dir"
+
+dns_map="$internal_dir/dns-map.txt"
 blocked_log="$capture_dir/blocked.log"
 blocked_domains="$capture_dir/blocked-domains.txt"
 blocked_ips="$capture_dir/blocked-ips.txt"
@@ -726,12 +736,23 @@ mkdir -p "$capture_dir"
 
 # Build a flat list of allowlisted domains (comments and blanks stripped) for
 # fast grep lookups in the self-healing path.
-allowed_domains_cache="$capture_dir/.allowed-domains-cache"
+allowed_domains_cache="$internal_dir/allowed-domains-cache"
 if [[ -f "$domains_file" ]]; then
   grep -v '^\s*#' "$domains_file" | grep -v '^\s*$' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
     > "$allowed_domains_cache"
 else
   : > "$allowed_domains_cache"
+fi
+
+# Build a list of wildcard domain patterns from the proxy-domains file.
+# Each line like "*.example.com" becomes a suffix match so that
+# "anything.example.com" or "deep.sub.example.com" is auto-allowed.
+wildcard_patterns_cache="$internal_dir/wildcard-patterns-cache"
+if [[ -f "$proxy_domains_file" ]]; then
+  grep -v '^\s*#' "$proxy_domains_file" | grep -v '^\s*$' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+    > "$wildcard_patterns_cache"
+else
+  : > "$wildcard_patterns_cache"
 fi
 
 init_output_files() {
@@ -767,6 +788,18 @@ is_allowlisted_domain() {
   grep -qxF "$domain" "$allowed_domains_cache" 2>/dev/null
 }
 
+matches_wildcard_domain() {
+  local domain="$1"
+  [[ -z "$domain" ]] && return 1
+  while IFS= read -r pattern; do
+    # pattern is e.g. "*.example.com" — strip the "*" prefix to get ".example.com"
+    local suffix="${pattern#\*}"
+    # match if domain ends with the suffix (e.g. "foo.bar.example.com" ends with ".example.com")
+    [[ "$domain" == *"$suffix" ]] && return 0
+  done < "$wildcard_patterns_cache"
+  return 1
+}
+
 auto_allow_ip() {
   local ip="$1"
   if [[ "$ip" == *:* ]]; then
@@ -781,10 +814,10 @@ log_blocked() {
   local domain
   domain="$(lookup_domain "$dst_ip")"
 
-  # Self-healing: if the blocked IP maps to an allowlisted domain, add it to
-  # the ipset immediately so subsequent packets go through without waiting for
-  # the next scheduled refresh.
-  if is_allowlisted_domain "$domain"; then
+  # Self-healing: if the blocked IP maps to an allowlisted domain (exact or
+  # wildcard), add it to the ipset immediately so subsequent packets go through
+  # without waiting for the next scheduled refresh.
+  if [[ "$self_healing" == "1" ]] && { is_allowlisted_domain "$domain" || matches_wildcard_domain "$domain"; }; then
     auto_allow_ip "$dst_ip"
     printf '%-25s  %-10s  %-42s  %s (auto-allowed)\n' \
       "$timestamp" "$proto:$dst_port" "$dst_ip" "$domain" >> "$blocked_log"
@@ -853,6 +886,11 @@ start_dns_map_builder
 start_blocked_watcher
 
 printf 'Blocked traffic capture started → %s\n' "$capture_dir"
+if [[ "$self_healing" == "1" ]]; then
+  printf '  self-healing: ON (exact + wildcard domain matching)\n'
+else
+  printf '  self-healing: OFF (logging only)\n'
+fi
 printf '  blocked.log         — full timestamped log\n'
 printf '  blocked-domains.txt — copy-paste to allowlist-domains.txt\n'
 printf '  blocked-ips.txt     — copy-paste to allowlist-cidrs.txt\n'
@@ -866,7 +904,9 @@ Two tshark pipelines run as root in the background (started before `capsh` drops
 
 1. **DNS map builder** — captures all DNS A and AAAA responses and builds an IP→hostname index in `/workspace/.copilot-blocked/dns-map.txt`.
 2. **Blocked watcher** — reads packets from the NFLOG netlink group (group 100) that iptables sends just before dropping them, and logs the destination IP, port, and resolved domain.
-3. **Self-healing allowlist** — when a blocked IP maps (via the DNS map) to a domain that is already in `allowlist-domains.txt`, the daemon adds the IP to the active ipset immediately and marks the log entry as `(auto-allowed)`. This handles DNS/CDN IP rotation for allowlisted domains without waiting for the next scheduled ipset refresh.
+3. **Self-healing allowlist** — when a blocked IP maps (via the DNS map) to a domain that is already in `allowlist-domains.txt`, or matches a wildcard pattern from `allowlist-proxy-domains.txt` (e.g. `*.githubcopilot.com`), the daemon adds the IP to the active ipset immediately and marks the log entry as `(auto-allowed)`. This handles DNS/CDN IP rotation for allowlisted domains — including previously-unseen subdomains under wildcarded parent domains — without waiting for the next scheduled ipset refresh.
+
+**Self-healing security model.** The self-healing cannot be exploited by a rogue agent running in the sandbox shell to open access to arbitrary destinations. The mechanism only auto-allows an IP when its domain name was observed in a real DNS response (captured by a root-owned tshark process) and that domain matches the user-defined allowlists. The internal lookup tables (DNS map, domain caches) are stored in a root-only directory (`/run/copilot-blocked-internal`, mode 700) that the sandbox user cannot read or write — even on WSL2 bind-mounted filesystems where `/workspace` files appear as world-writable. The sandbox user's `CAP_NET_RAW` is dropped via `capsh`, preventing DNS response spoofing. To disable self-healing entirely, set `SELF_HEALING_ENABLED=0`.
 
 ### Output files
 
@@ -1136,6 +1176,8 @@ Environment variables:
                         EXTRA_MOUNTS="/path/to/repo"              # read-write (default)
                         EXTRA_MOUNTS="/path/to/repo:ro"           # read-only
                         EXTRA_MOUNTS="/path/to/a:ro /path/to/b"  # a=read-only, b=read-write
+  SELF_HEALING_ENABLED  Set to 0 to disable self-healing allowlist (default: 1).
+                        When disabled, blocked traffic is logged but IPs are never auto-allowed.
 EOF
 }
 
@@ -1236,6 +1278,7 @@ run_container() {
     -e SANDBOX_GID="${SANDBOX_GID:-$(id -g)}" \
     -e SANDBOX_USER="${SANDBOX_USER:-$(id -un)}" \
     -e SANDBOX_GROUP="${SANDBOX_GROUP:-$(id -gn)}" \
+    ${SELF_HEALING_ENABLED:+-e SELF_HEALING_ENABLED="$SELF_HEALING_ENABLED"} \
     -v "$workspace_dir:/workspace" \
     "${extra_mount_flags[@]}" \
     "${config_mount_flags[@]}" \
