@@ -676,10 +676,11 @@ bash ./runme.sh discovery /path/to/repository
 
 Discovery mode stores capture data in `/workspace/.copilot-discovery`, which means it is written back into the mounted repository on the host.
 
-After you reproduce one successful Copilot request, stop capture and extract the hostname lists inside the container:
+After you reproduce one successful Copilot request, exit the container (Ctrl+D). The pcap file persists on the host because it is written to the bind-mounted workspace. Then extract the hostname lists:
 
 ```bash
-capture-copilot-destinations.sh stop /workspace/.copilot-discovery
+docker run --rm --entrypoint capture-copilot-destinations.sh \
+  -v "$(pwd):/workspace" copilot-sandbox extract /workspace/.copilot-discovery
 ```
 
 Interpret the results like this:
@@ -1089,7 +1090,10 @@ apply_discovery_firewall() {
   if [[ "$capture_enabled" == "1" ]]; then
     /usr/local/bin/capture-copilot-destinations.sh start "$capture_dir"
     printf 'Discovery capture started in %s\n' "$capture_dir"
-    printf 'Use capture-copilot-destinations.sh stop %s before exiting to extract DNS and TLS hostname lists.\n' "$capture_dir"
+    printf 'When done, exit the container (Ctrl+D). The pcap file persists on the host.\n'
+    printf 'Then extract DNS and TLS hostname lists with:\n'
+    printf '  docker run --rm --entrypoint capture-copilot-destinations.sh \\\n'
+    printf '    -v "$(pwd):/workspace" copilot-sandbox extract %s\n' "$capture_dir"
   fi
 }
 
@@ -1115,7 +1119,17 @@ case "$mode" in
     ;;
   discovery)
     apply_discovery_firewall
-    exec bash
+    setup_sandbox_user
+
+    # Run the interactive shell as the sandbox user so that files created
+    # during discovery (e.g. Copilot sessions in ~/.copilot, ~/.config/gh)
+    # are owned by the sandbox UID/GID — not root. This prevents permission
+    # errors when the container is later run in restricted mode.
+    # NET_RAW is kept (not dropped) so the sandbox user can run tcpdump if needed.
+    exec capsh \
+      --drop=cap_net_admin \
+      --user="$sandbox_user" \
+      -- -l
     ;;
   *)
     printf 'Unsupported DEV_CONTAINER_MODE: %s\n' "$mode" >&2
@@ -1163,7 +1177,7 @@ Usage:
 Commands:
   build       Build the dev-container image from this asset directory
   restricted  Run the container with the firewall enabled (agent runs as non-root, NET_ADMIN/NET_RAW dropped)
-  discovery   Run the container with unrestricted egress and background capture (runs as root)
+  discovery   Run the container with unrestricted egress and background capture (runs as sandbox user)
 
 Environment variables:
   IMAGE_NAME          Image to use or build (default: copilot-sandbox)
@@ -1233,12 +1247,13 @@ run_container() {
   local capabilities=(--cap-add=NET_ADMIN --cap-add=NET_RAW)
 
   # In restricted mode, config dirs are mounted into the sandbox user's home.
-  # In discovery mode, the container runs as root so configs go to /root.
+  # In discovery mode, configs also mount into the sandbox user's home so that
+  # files created during discovery (e.g. Copilot sessions) have correct ownership
+  # when the container is later run in restricted mode.
   local sandbox_username="${SANDBOX_USER:-$(id -un)}"
   local dev_home="/home/$sandbox_username"
   if [[ "$mode" == "discovery" ]]; then
     capture_enabled="1"
-    dev_home="/root"
     mkdir -p "$workspace_dir/$capture_dir_name"
   fi
 
@@ -1404,7 +1419,7 @@ Host bitbucket-myproject-ci
   IdentitiesOnly yes
 ```
 
-Inside the container, the mounted host folder becomes `~/.ssh`. In restricted mode that is `/home/$SANDBOX_USER/.ssh`; in discovery mode it is `/root/.ssh`. That means:
+Inside the container, the mounted host folder becomes `~/.ssh`. In both restricted and discovery modes that is `/home/$SANDBOX_USER/.ssh`. That means:
 
 - host `~/.ssh/myproject/config` becomes container `~/.ssh/config`
 - host `~/.ssh/myproject/known_hosts` becomes container `~/.ssh/known_hosts`
@@ -1476,7 +1491,7 @@ Inside the container the layout looks like this:
 
 This example limits the container to four CPUs and 8 GB of memory. Adjust these values if your project needs more or less capacity.
 
-`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode. In restricted mode, config dirs are mounted into `/home/$SANDBOX_USER/`; in discovery mode they are mounted into `/root/`. Extra repositories passed via `EXTRA_MOUNTS` appear at `/repos/<name>` with the specified access mode.
+`runme.sh` mounts the repository you pass as the second argument into `/workspace`, mounts the host SSH scope directory directly onto the container's `~/.ssh` directory, reuses only the scoped host credentials and configs you mounted, and selects the right container capabilities for each mode. Config dirs are mounted into `/home/$SANDBOX_USER/` in both modes. Extra repositories passed via `EXTRA_MOUNTS` appear at `/repos/<name>` with the specified access mode.
 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
