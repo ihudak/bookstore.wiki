@@ -40,7 +40,7 @@ https://github.com/ihudak/bookstore
 
 Clone it on your workstation and use the directory as the mount point inside the container:
 
-```
+```bash
 /workspace
 ```
 
@@ -135,7 +135,7 @@ This applies to:
 
 ### `Dockerfile`
 
-```
+```Dockerfile
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -230,7 +230,7 @@ Also block IPv6 unless you explicitly maintain a separate IPv6 allowlist. Otherw
 
 These entries come from the current GitHub firewall guidance. If you use an upstream proxy or FQDN-aware firewall, keep them in that policy as well:
 
-```
+```text
 github.com
 api.github.com
 copilot-proxy.githubusercontent.com
@@ -248,7 +248,7 @@ default.exp-tas.com
 
 Optional when you use GitHub Enterprise Cloud tenant routing or Copilot reports:
 
-```
+```text
 *.SUBDOMAIN.ghe.com
 SUBDOMAIN.ghe.com
 copilot-reports-*.b01.azurefd.net
@@ -261,7 +261,7 @@ Practical direct-connect note:
 - The concrete hosts in `allowlist-domains.txt` below cover the known endpoints proactively; the wildcard patterns in `allowlist-proxy-domains.txt` catch the rest via self-healing.
 
 #### `allowlist-domains.txt` (concrete domains resolved into `ipset`)
-```
+```text
 # GitHub UI and API
 github.com
 api.github.com
@@ -333,7 +333,7 @@ services.gradle.org
 ```
 
 #### `allowlist-cidrs.txt` (explicit IPv4 and IPv6 addresses or CIDRs)
-```
+```text
 # Loopback
 127.0.0.1/32
 ::1/128
@@ -408,7 +408,7 @@ services.gradle.org
 ```
 
 #### `allowlist-proxy-domains.txt` (wildcard patterns — enforced by self-healing daemon and optionally by an upstream proxy)
-```
+```test
 *.githubcopilot.com
 *.individual.githubcopilot.com
 *.business.githubcopilot.com
@@ -416,7 +416,7 @@ services.gradle.org
 ```
 
 #### `refresh-ipset-allowlist.sh`
-```
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -525,7 +525,7 @@ done < "$cidrs_file"
 ```
 
 #### `capture-copilot-destinations.sh`
-```
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -680,7 +680,7 @@ After you reproduce one successful Copilot request, exit the container (Ctrl+D).
 
 ```bash
 docker run --rm --entrypoint capture-copilot-destinations.sh \
-  -v "$(pwd):/workspace" copilot-sandbox extract /workspace/.copilot-discovery
+  -v "<your-workspace-dir>:/workspace" "${IMAGE_NAME:-copilot-sandbox}" extract /workspace/.copilot-discovery
 ```
 
 Interpret the results like this:
@@ -696,7 +696,7 @@ Interpret the results like this:
 ## 8. Reviewing blocked traffic in restricted mode
 
 #### `capture-blocked-traffic.sh`
-```
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -969,7 +969,7 @@ The entrypoint has two jobs in restricted mode: set up the firewall as root, the
 
 Background processes forked **before** the `exec capsh` call are unaffected — they retain their root capabilities. This allows the ipset refresh loop and the blocked-traffic capture daemon to keep running with `NET_ADMIN` and `NET_RAW` while the agent shell has neither.
 
-```
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -1089,11 +1089,12 @@ apply_discovery_firewall() {
 
   if [[ "$capture_enabled" == "1" ]]; then
     /usr/local/bin/capture-copilot-destinations.sh start "$capture_dir"
+    local host_workspace="${HOST_WORKSPACE_DIR:-\$(pwd)}"
     printf 'Discovery capture started in %s\n' "$capture_dir"
     printf 'When done, exit the container (Ctrl+D). The pcap file persists on the host.\n'
     printf 'Then extract DNS and TLS hostname lists with:\n'
     printf '  docker run --rm --entrypoint capture-copilot-destinations.sh \\\n'
-    printf '    -v "$(pwd):/workspace" copilot-sandbox extract %s\n' "$capture_dir"
+    printf '    -v "%s:/workspace" %s extract %s\n' "$host_workspace" "${IMAGE_NAME:-copilot-sandbox}" "$capture_dir"
   fi
 }
 
@@ -1140,7 +1141,7 @@ esac
 
 If you use an HTTP proxy for Copilot, export it when you start the container:
 
-```
+```bash
 -e HTTP_PROXY=http://PROXY_HOST:PROXY_PORT \
 -e HTTPS_PROXY=http://PROXY_HOST:PROXY_PORT \
 -e NO_PROXY=localhost,127.0.0.1
@@ -1148,7 +1149,7 @@ If you use an HTTP proxy for Copilot, export it when you start the container:
 
 If your proxy uses a custom root certificate, mount it and point Node.js to it:
 
-```
+```bash
 -v "$HOME/.certs/corporate-root.pem:/usr/local/share/ca-certificates/corporate-root.pem:ro" \
 -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/corporate-root.pem
 ```
@@ -1163,7 +1164,7 @@ Use `runme.sh` as the main entry point for building the image and starting the c
 
 ### `runme.sh`
 
-```
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -1291,6 +1292,8 @@ run_container() {
     -e DEV_CONTAINER_MODE="$mode" \
     -e DISCOVERY_CAPTURE_ENABLED="$capture_enabled" \
     -e DISCOVERY_CAPTURE_DIR="/workspace/$capture_dir_name" \
+    -e HOST_WORKSPACE_DIR="$workspace_dir" \
+    -e IMAGE_NAME="$image_name" \
     -e SANDBOX_UID="${SANDBOX_UID:-$(id -u)}" \
     -e SANDBOX_GID="${SANDBOX_GID:-$(id -g)}" \
     -e SANDBOX_USER="${SANDBOX_USER:-$(id -un)}" \
@@ -1496,7 +1499,7 @@ This example limits the container to four CPUs and 8 GB of memory. Adjust these 
 If your proxy runs on the host, use `host.docker.internal` as `PROXY_HOST`.
 
 ### Verify everything
-```
+```bash
 java -version
 node -v
 npm -v
@@ -1534,14 +1537,14 @@ git config --global --add safe.directory /repos/myproject-ci
 
 Inside the container:
 
-```
+```bash
 gh auth login
 copilot
 ```
 
 If Copilot prompts you to sign in, run:
 
-```
+```bash
 /login
 ```
 
@@ -1556,7 +1559,7 @@ Tokens persist via mounted directories.
 ## 14. Trust the Workspace for Copilot CLI
 Launch Copilot in `/workspace`:
 
-```
+```bash
 copilot
 ```
 
@@ -1584,7 +1587,7 @@ Rules:
 ```
 
 Usage:
-```
+```bash
 copilot "$(cat .copilot-instructions.md)
 Refactor the Java code for clarity"
 ```
